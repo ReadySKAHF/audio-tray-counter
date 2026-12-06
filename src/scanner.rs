@@ -16,9 +16,10 @@ pub enum FileKind {
     None,
     Pcm,
     Wav,
+    Txt,
 }
 
-/// Zero-allocation проверка расширения `.pcm` / `.wav` прямо в UTF-16.
+/// Zero-allocation проверка расширения `.pcm` / `.wav` / `.txt` прямо в UTF-16.
 #[inline]
 pub fn classify_ext_utf16(name: &[u16]) -> FileKind {
     let len = name.len();
@@ -39,6 +40,8 @@ pub fn classify_ext_utf16(name: &[u16]) -> FileKind {
         FileKind::Pcm
     } else if c1 == b'w' as u16 && c2 == b'a' as u16 && c3 == b'v' as u16 {
         FileKind::Wav
+    } else if c1 == b't' as u16 && c2 == b'x' as u16 && c3 == b't' as u16 {
+        FileKind::Txt
     } else {
         FileKind::None
     }
@@ -128,8 +131,9 @@ pub fn is_dir_empty(scan_root_wide: &[u16], rel_dir_utf16: &[u16]) -> bool {
 struct ScanContext<'a> {
     pcm: AtomicU64,
     wav: AtomicU64,
+    txt: AtomicU64,
     cancel: &'a AtomicBool,
-    progress_cb: &'a (dyn Fn(u64, u64) + Sync),
+    progress_cb: &'a (dyn Fn(u64, u64, u64) + Sync),
     last_notify_ms: AtomicU64,
     start_instant: Instant,
 }
@@ -173,6 +177,7 @@ fn run_worker<'scope, 'ctx>(
 
         let mut dir_pcm: u64 = 0;
         let mut dir_wav: u64 = 0;
+        let mut dir_txt: u64 = 0;
         subdirs.clear();
 
         {
@@ -195,6 +200,7 @@ fn run_worker<'scope, 'ctx>(
                         match classify_ext_utf16(name) {
                             FileKind::Pcm => dir_pcm += 1,
                             FileKind::Wav => dir_wav += 1,
+                            FileKind::Txt => dir_txt += 1,
                             FileKind::None => {}
                         }
                     }
@@ -212,8 +218,11 @@ fn run_worker<'scope, 'ctx>(
         if dir_wav > 0 {
             ctx.wav.fetch_add(dir_wav, Ordering::Relaxed);
         }
+        if dir_txt > 0 {
+            ctx.txt.fetch_add(dir_txt, Ordering::Relaxed);
+        }
 
-        if dir_pcm > 0 || dir_wav > 0 {
+        if dir_pcm > 0 || dir_wav > 0 || dir_txt > 0 {
             let now_ms = ctx.start_instant.elapsed().as_millis() as u64;
             let prev = ctx.last_notify_ms.load(Ordering::Relaxed);
             if now_ms.saturating_sub(prev) >= 45
@@ -225,6 +234,7 @@ fn run_worker<'scope, 'ctx>(
                 (ctx.progress_cb)(
                     ctx.pcm.load(Ordering::Relaxed),
                     ctx.wav.load(Ordering::Relaxed),
+                    ctx.txt.load(Ordering::Relaxed),
                 );
             }
         }
@@ -249,13 +259,14 @@ pub fn parallel_scan<F>(
     scan_root_wide: &[u16],
     cancel: &AtomicBool,
     progress_cb: F,
-) -> Option<(u64, u64)>
+) -> Option<(u64, u64, u64)>
 where
-    F: Fn(u64, u64) + Sync,
+    F: Fn(u64, u64, u64) + Sync,
 {
     let ctx = ScanContext {
         pcm: AtomicU64::new(0),
         wav: AtomicU64::new(0),
+        txt: AtomicU64::new(0),
         cancel,
         progress_cb: &progress_cb,
         last_notify_ms: AtomicU64::new(0),
@@ -273,6 +284,7 @@ where
         Some((
             ctx.pcm.load(Ordering::Relaxed),
             ctx.wav.load(Ordering::Relaxed),
+            ctx.txt.load(Ordering::Relaxed),
         ))
     }
 }

@@ -513,7 +513,7 @@ fn build_tooltip(state: &UiState) -> String {
     let snap = state.shared.snapshot();
     let dirs = state.dirs.borrow();
     if dirs.is_empty() {
-        return "Войсов: выберите папки".to_string();
+        return "Выберите папки (.pcm / .wav / .txt)".to_string();
     }
     if snap.all_error {
         return if dirs.len() == 1 {
@@ -532,8 +532,9 @@ fn build_tooltip(state: &UiState) -> String {
 
     if dirs.len() == 1 {
         format!(
-            "Войсов: {}{scan_tag}{err_tag}\n{}",
-            format_count(snap.total_files),
+            "Войсов: {} | SMS: {}{scan_tag}{err_tag}\n{}",
+            format_count(snap.voices_total),
+            format_count(snap.sms_total),
             dirs[0].to_string_lossy()
         )
     } else {
@@ -552,8 +553,9 @@ fn build_tooltip(state: &UiState) -> String {
             String::new()
         };
         format!(
-            "Войсов: {}{scan_tag}{err_tag}\nПапок ({}): {}{more}",
-            format_count(snap.total_files),
+            "Войсов: {} | SMS: {}{scan_tag}{err_tag}\nПапок ({}): {}{more}",
+            format_count(snap.voices_total),
+            format_count(snap.sms_total),
             dirs.len(),
             names.join(", ")
         )
@@ -566,7 +568,8 @@ fn sync_tray_icon(state: &UiState, add: bool) {
         return;
     }
     let snap = state.shared.snapshot();
-    let b_text = badge_text(snap.total_files, snap.folder_count > 0, snap.all_error);
+    let total_all = snap.voices_total + snap.sms_total;
+    let b_text = badge_text(total_all, snap.folder_count > 0, snap.all_error);
     let sm = unsafe { GetSystemMetrics(SM_CXSMICON) };
     let key = format!(
         "{b_text}:{}:{}:{sm}",
@@ -634,7 +637,10 @@ fn build_segments(state: &UiState) -> Vec<(String, HFONT, u32)> {
     }
     vec![
         ("Войсов: ".to_string(), fl, rgb(156, 163, 175)),
-        (format_count(snap.total_files), fv, rgb(249, 250, 251)),
+        (format_count(snap.voices_total), fv, rgb(249, 250, 251)),
+        ("  |  ".to_string(), fl, rgb(82, 82, 91)),
+        ("SMS: ".to_string(), fl, rgb(156, 163, 175)),
+        (format_count(snap.sms_total), fv, rgb(249, 250, 251)),
     ]
 }
 

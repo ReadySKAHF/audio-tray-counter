@@ -28,19 +28,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 use crate::scanner::{classify_ext_utf16, is_dir_empty, normalize_paths, parallel_scan, FileKind};
 
 pub struct FolderStatus {
-    pub path: PathBuf,
     pub pcm: AtomicU64,
     pub wav: AtomicU64,
+    pub txt: AtomicU64,
     pub scanning: AtomicBool,
     pub error: AtomicBool,
 }
 
 impl FolderStatus {
-    fn new(path: PathBuf) -> Self {
+    fn new() -> Self {
         Self {
-            path,
             pcm: AtomicU64::new(0),
             wav: AtomicU64::new(0),
+            txt: AtomicU64::new(0),
             scanning: AtomicBool::new(false),
             error: AtomicBool::new(false),
         }
@@ -48,7 +48,8 @@ impl FolderStatus {
 }
 
 pub struct TotalsSnapshot {
-    pub total_files: u64,
+    pub voices_total: u64,
+    pub sms_total: u64,
     pub folder_count: usize,
     pub any_scanning: bool,
     pub any_error: bool,
@@ -101,12 +102,14 @@ impl SharedState {
     pub fn snapshot(&self) -> TotalsSnapshot {
         let guard = self.folders.read().unwrap();
         let folder_count = guard.len();
-        let mut total_files = 0u64;
+        let mut voices_total = 0u64;
+        let mut sms_total = 0u64;
         let mut any_scanning = false;
         let mut error_count = 0usize;
 
         for f in guard.iter() {
-            total_files += f.pcm.load(Ordering::Acquire) + f.wav.load(Ordering::Acquire);
+            voices_total += f.pcm.load(Ordering::Acquire) + f.wav.load(Ordering::Acquire);
+            sms_total += f.txt.load(Ordering::Acquire);
             if f.scanning.load(Ordering::Acquire) {
                 any_scanning = true;
             }
@@ -116,7 +119,8 @@ impl SharedState {
         }
 
         TotalsSnapshot {
-            total_files,
+            voices_total,
+            sms_total,
             folder_count,
             any_scanning,
             any_error: error_count > 0,
@@ -147,7 +151,6 @@ fn canonical_key(p: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Убирает дубликаты и вложенные подпапки, чтобы файлы не считались дважды.
 pub fn deduplicate_folders(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
     struct Entry {
         key: PathBuf,
@@ -182,7 +185,7 @@ impl FolderWorker {
         shared: Arc<SharedState>,
         pool: Arc<rayon::ThreadPool>,
     ) -> Self {
-        let status = Arc::new(FolderStatus::new(display_path.clone()));
+        let status = Arc::new(FolderStatus::new());
         let wake_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
         let wake_usize = wake_event as usize;
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -269,11 +272,9 @@ impl WatcherEngine {
             .map(|d| (canonical_key(d), d.clone()))
             .collect();
 
-        // Останавливаем только те воркеры, которых больше нет в списке
         self.workers
             .retain(|w| target_keys.iter().any(|(k, _)| k == &w.key));
 
-        // Запускаем воркеры для новых папок; существующие работают без перезапуска
         for (key, display) in target_keys {
             if !self.workers.iter().any(|w| w.key == key) {
                 let worker = FolderWorker::spawn(
@@ -379,6 +380,7 @@ fn handle_fs_event(
     scan_root_wide: &[u16],
     pcm: &mut u64,
     wav: &mut u64,
+    txt: &mut u64,
     saw_any_event: &mut bool,
     need_dir_rescan: &mut bool,
 ) {
@@ -400,6 +402,7 @@ fn handle_fs_event(
             match classify_ext_utf16(name_u16) {
                 FileKind::Pcm => *pcm += 1,
                 FileKind::Wav => *wav += 1,
+                FileKind::Txt => *txt += 1,
                 FileKind::None => {}
             }
         }
@@ -414,12 +417,14 @@ fn handle_fs_event(
                 match classify_ext_utf16(name_u16) {
                     FileKind::Pcm => *pcm = pcm.saturating_sub(1),
                     FileKind::Wav => *wav = wav.saturating_sub(1),
+                    FileKind::Txt => *txt = txt.saturating_sub(1),
                     FileKind::None => {}
                 }
             } else {
                 match classify_ext_utf16(name_u16) {
                     FileKind::Pcm => *pcm = pcm.saturating_sub(1),
                     FileKind::Wav => *wav = wav.saturating_sub(1),
+                    FileKind::Txt => *txt = txt.saturating_sub(1),
                     FileKind::None => {
                         *need_dir_rescan = true;
                     }
@@ -430,12 +435,14 @@ fn handle_fs_event(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_notify_buffer(
     buf_bytes: &[u8],
     use_ex: bool,
     scan_root_wide: &[u16],
     pcm: &mut u64,
     wav: &mut u64,
+    txt: &mut u64,
     saw_any_event: &mut bool,
     need_dir_rescan: &mut bool,
 ) {
@@ -484,6 +491,7 @@ fn process_notify_buffer(
                     scan_root_wide,
                     pcm,
                     wav,
+                    txt,
                     saw_any_event,
                     need_dir_rescan,
                 );
@@ -521,6 +529,7 @@ fn process_notify_buffer(
                     scan_root_wide,
                     pcm,
                     wav,
+                    txt,
                     saw_any_event,
                     need_dir_rescan,
                 );
@@ -561,7 +570,7 @@ fn folder_watcher_thread(
     stop_flag: Arc<AtomicBool>,
     force_rescan: Arc<AtomicBool>,
 ) {
-    let completed_scan: Arc<Mutex<Option<(u64, u64, u64)>>> = Arc::new(Mutex::new(None));
+    let completed_scan: Arc<Mutex<Option<(u64, u64, u64, u64)>>> = Arc::new(Mutex::new(None));
     let mut current_scan_id: u64 = 0;
     let mut scan_cancel = Arc::new(AtomicBool::new(false));
     let mut buf: Vec<u64> = vec![0u64; 65536 / 8];
@@ -647,6 +656,7 @@ fn folder_watcher_thread(
 
         let mut pcm: u64 = 0;
         let mut wav: u64 = 0;
+        let mut txt: u64 = 0;
         let mut has_baseline = false;
         let mut scan_in_flight = false;
         let mut events_during_scan = false;
@@ -682,15 +692,16 @@ fn folder_watcher_thread(
             let t_pool_inner = Arc::clone(&t_pool);
 
             t_pool.spawn(move || {
-                let res = parallel_scan(&t_pool_inner, &t_root, &t_cancel, |p, w| {
+                let res = parallel_scan(&t_pool_inner, &t_root, &t_cancel, |p, w, t| {
                     if show_live_progress && !t_cancel.load(Ordering::Relaxed) {
                         t_status.pcm.store(p, Ordering::Release);
                         t_status.wav.store(w, Ordering::Release);
+                        t_status.txt.store(t, Ordering::Release);
                         t_shared.notify_ui();
                     }
                 });
-                if let Some((sp, sw)) = res {
-                    *t_completed.lock().unwrap() = Some((scan_id, sp, sw));
+                if let Some((sp, sw, st)) = res {
+                    *t_completed.lock().unwrap() = Some((scan_id, sp, sw, st));
                     unsafe {
                         SetEvent(wake_usize as HANDLE);
                     }
@@ -725,14 +736,16 @@ fn folder_watcher_thread(
                 );
             }
 
-            if let Some((done_id, sp, sw)) = completed_scan.lock().unwrap().take() {
+            if let Some((done_id, sp, sw, st)) = completed_scan.lock().unwrap().take() {
                 if done_id == current_scan_id {
                     scan_in_flight = false;
                     has_baseline = true;
                     pcm = sp;
                     wav = sw;
+                    txt = st;
                     status.pcm.store(pcm, Ordering::Release);
                     status.wav.store(wav, Ordering::Release);
+                    status.txt.store(txt, Ordering::Release);
                     status.scanning.store(false, Ordering::Release);
                     shared.notify_ui();
 
@@ -800,6 +813,7 @@ fn folder_watcher_thread(
                         &scan_root_wide,
                         &mut pcm,
                         &mut wav,
+                        &mut txt,
                         &mut saw_any_event,
                         &mut need_dir_rescan,
                     );
@@ -815,6 +829,7 @@ fn folder_watcher_thread(
                     if has_baseline && saw_any_event {
                         status.pcm.store(pcm, Ordering::Release);
                         status.wav.store(wav, Ordering::Release);
+                        status.txt.store(txt, Ordering::Release);
                         shared.notify_ui();
                     }
                 }
@@ -860,4 +875,4 @@ fn folder_watcher_thread(
             }
         }
     }
-}   
+}
