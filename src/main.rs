@@ -516,10 +516,15 @@ fn build_tooltip(state: &UiState) -> String {
         return "Выберите папки (.pcm / .wav / .txt)".to_string();
     }
     if snap.all_error {
-        return if dirs.len() == 1 {
-            format!("Папка недоступна:\n{}", dirs[0].to_string_lossy())
+        let code = if snap.last_error_code != 0 {
+            format!(" (код {})", snap.last_error_code)
         } else {
-            format!("Все папки недоступны ({})", dirs.len())
+            String::new()
+        };
+        return if dirs.len() == 1 {
+            format!("Папка недоступна{code}:\n{}", dirs[0].to_string_lossy())
+        } else {
+            format!("Все папки недоступны ({}){code}", dirs.len())
         };
     }
 
@@ -1254,9 +1259,8 @@ fn main() {
     let mut cfg = load_config();
     let cli_dirs: Vec<PathBuf> = std::env::args_os()
         .skip(1)
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .map(|p| clean_display_path(&p))
+        .map(|a| clean_display_path(&PathBuf::from(a)))
+        .filter(|p| scanner::normalize_paths(p).is_some())
         .collect();
     if !cli_dirs.is_empty() {
         cfg.dirs = deduplicate_folders(cli_dirs);

@@ -4,11 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH,
-    WIN32_FIND_DATAW,
+    FindClose, FindExInfoBasic, FindExInfoStandard, FindExSearchNameMatch, FindFirstFileExW,
+    FindNextFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
 };
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -19,7 +22,6 @@ pub enum FileKind {
     Txt,
 }
 
-/// Zero-allocation проверка расширения `.pcm` / `.wav` / `.txt` прямо в UTF-16.
 #[inline]
 pub fn classify_ext_utf16(name: &[u16]) -> FileKind {
     let len = name.len();
@@ -47,18 +49,80 @@ pub fn classify_ext_utf16(name: &[u16]) -> FileKind {
     }
 }
 
+#[inline]
+pub fn fix_slashes(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if s.contains('/') {
+        PathBuf::from(s.replace('/', "\\"))
+    } else {
+        p.to_path_buf()
+    }
+}
+
+unsafe fn open_find_first(pattern: *const u16, find_data: *mut WIN32_FIND_DATAW) -> HANDLE {
+    let h = FindFirstFileExW(
+        pattern,
+        FindExInfoBasic,
+        find_data as *mut c_void,
+        FindExSearchNameMatch,
+        std::ptr::null(),
+        FIND_FIRST_EX_LARGE_FETCH,
+    );
+    if h != INVALID_HANDLE_VALUE {
+        return h;
+    }
+    let err = GetLastError();
+    if err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED {
+        return FindFirstFileExW(
+            pattern,
+            FindExInfoStandard,
+            find_data as *mut c_void,
+            FindExSearchNameMatch,
+            std::ptr::null(),
+            0,
+        );
+    }
+    INVALID_HANDLE_VALUE
+}
+
+/// Проверяет, доступна ли папка для чтения через FindFirstFileExW (работает и для SMB/NAS).
+pub fn can_access_dir(scan_root_wide: &[u16]) -> bool {
+    if scan_root_wide.is_empty() {
+        return false;
+    }
+    let mut pattern = Vec::with_capacity(scan_root_wide.len() + 3);
+    pattern.extend_from_slice(scan_root_wide);
+    pattern.push(b'\\' as u16);
+    pattern.push(b'*' as u16);
+    pattern.push(0);
+
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    let h = unsafe { open_find_first(pattern.as_ptr(), &mut data) };
+    if h != INVALID_HANDLE_VALUE {
+        unsafe {
+            FindClose(h);
+        }
+        return true;
+    }
+    let err = unsafe { GetLastError() };
+    err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES
+}
+
 /// Возвращает (display_canonical_path, watch_wide_null_terminated, scan_root_wide_no_trailing_slash)
 pub fn normalize_paths(path: &Path) -> Option<(PathBuf, Vec<u16>, Vec<u16>)> {
-    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if !canon.is_dir() {
-        return None;
-    }
+    let fixed = fix_slashes(path);
+    let canon = std::fs::canonicalize(&fixed).unwrap_or(fixed);
+
     let mut watch_wide: Vec<u16> = canon.as_os_str().encode_wide().collect();
     let mut scan_root_wide = watch_wide.clone();
     while scan_root_wide.last() == Some(&(b'\\' as u16)) {
         scan_root_wide.pop();
     }
     watch_wide.push(0);
+
+    if !canon.is_dir() && !can_access_dir(&scan_root_wide) {
+        return None;
+    }
     Some((canon, watch_wide, scan_root_wide))
 }
 
@@ -87,7 +151,6 @@ impl Drop for FindGuard {
     }
 }
 
-/// Быстрая проверка: пустая ли только что созданная папка (останавливается на первом же объекте).
 pub fn is_dir_empty(scan_root_wide: &[u16], rel_dir_utf16: &[u16]) -> bool {
     if rel_dir_utf16.is_empty() {
         return false;
@@ -161,16 +224,7 @@ fn run_worker<'scope, 'ctx>(
         search_buf.push(b'*' as u16);
         search_buf.push(0);
 
-        let handle = unsafe {
-            FindFirstFileExW(
-                search_buf.as_ptr(),
-                FindExInfoBasic,
-                &mut find_data as *mut WIN32_FIND_DATAW as *mut c_void,
-                FindExSearchNameMatch,
-                std::ptr::null(),
-                FIND_FIRST_EX_LARGE_FETCH,
-            )
-        };
+        let handle = unsafe { open_find_first(search_buf.as_ptr(), &mut find_data) };
         if handle == INVALID_HANDLE_VALUE {
             continue;
         }

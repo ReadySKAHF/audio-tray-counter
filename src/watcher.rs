@@ -1,14 +1,14 @@
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_NOT_SUPPORTED,
-    HANDLE, HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, GetLastError, ERROR_IO_PENDING, HANDLE, HWND, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetFileAttributesW, ReadDirectoryChangesExW, ReadDirectoryChangesW,
@@ -25,7 +25,10 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::scanner::{classify_ext_utf16, is_dir_empty, normalize_paths, parallel_scan, FileKind};
+use crate::scanner::{
+    can_access_dir, classify_ext_utf16, fix_slashes, is_dir_empty, normalize_paths, parallel_scan,
+    FileKind,
+};
 
 pub struct FolderStatus {
     pub pcm: AtomicU64,
@@ -33,6 +36,7 @@ pub struct FolderStatus {
     pub txt: AtomicU64,
     pub scanning: AtomicBool,
     pub error: AtomicBool,
+    pub last_err: AtomicU32,
 }
 
 impl FolderStatus {
@@ -43,6 +47,7 @@ impl FolderStatus {
             txt: AtomicU64::new(0),
             scanning: AtomicBool::new(false),
             error: AtomicBool::new(false),
+            last_err: AtomicU32::new(0),
         }
     }
 }
@@ -55,6 +60,7 @@ pub struct TotalsSnapshot {
     pub any_error: bool,
     pub all_error: bool,
     pub error_count: usize,
+    pub last_error_code: u32,
 }
 
 pub struct SharedState {
@@ -106,6 +112,7 @@ impl SharedState {
         let mut sms_total = 0u64;
         let mut any_scanning = false;
         let mut error_count = 0usize;
+        let mut last_error_code = 0u32;
 
         for f in guard.iter() {
             voices_total += f.pcm.load(Ordering::Acquire) + f.wav.load(Ordering::Acquire);
@@ -115,6 +122,10 @@ impl SharedState {
             }
             if f.error.load(Ordering::Acquire) {
                 error_count += 1;
+                let code = f.last_err.load(Ordering::Acquire);
+                if last_error_code == 0 && code != 0 {
+                    last_error_code = code;
+                }
             }
         }
 
@@ -126,12 +137,14 @@ impl SharedState {
             any_error: error_count > 0,
             all_error: folder_count > 0 && error_count == folder_count,
             error_count,
+            last_error_code,
         }
     }
 }
 
 pub fn clean_display_path(p: &Path) -> PathBuf {
-    let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let fixed = fix_slashes(p);
+    let resolved = std::fs::canonicalize(&fixed).unwrap_or(fixed);
     let s = resolved.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
@@ -325,16 +338,10 @@ unsafe fn issue_watch(
             None,
             ReadDirectoryNotifyExtendedInformation,
         );
-        if ok != 0 {
+        if ok != 0 || GetLastError() == ERROR_IO_PENDING {
             return true;
         }
-        let err = GetLastError();
-        if err == ERROR_IO_PENDING {
-            return true;
-        }
-        if err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED {
-            return false;
-        }
+        // Любая ошибка ReadDirectoryChangesExW (частый случай на SMB/NAS) -> пробуем ReadDirectoryChangesW
         *use_ex = false;
         ResetEvent((*overlapped).hEvent);
     }
@@ -349,10 +356,7 @@ unsafe fn issue_watch(
         overlapped,
         None,
     );
-    if ok != 0 {
-        return true;
-    }
-    GetLastError() == ERROR_IO_PENDING
+    ok != 0 || GetLastError() == ERROR_IO_PENDING
 }
 
 fn get_attrs_rel(scan_root_wide: &[u16], rel_utf16: &[u16]) -> Option<(bool, bool)> {
@@ -561,6 +565,65 @@ fn read_u16_slice<'a>(ptr: *const u16, count: usize, scratch: &'a mut Vec<u16>) 
     }
 }
 
+/// Фоллбэк для сетевых дисков/NAS, где ReadDirectoryChangesW не поддерживается сервером.
+fn run_polling_loop(
+    scan_root_wide: &[u16],
+    status: &Arc<FolderStatus>,
+    shared: &Arc<SharedState>,
+    pool: &Arc<rayon::ThreadPool>,
+    wake_event: HANDLE,
+    stop_flag: &Arc<AtomicBool>,
+    force_rescan: &Arc<AtomicBool>,
+) {
+    let mut has_baseline = false;
+
+    loop {
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        if !can_access_dir(scan_root_wide) {
+            status.error.store(true, Ordering::Release);
+            status.last_err.store(unsafe { GetLastError() }, Ordering::Release);
+            status.scanning.store(false, Ordering::Release);
+            shared.notify_ui();
+            break;
+        }
+
+        let manual = force_rescan.swap(false, Ordering::AcqRel);
+        if !has_baseline || manual {
+            status.scanning.store(true, Ordering::Release);
+            shared.notify_ui();
+        }
+        status.error.store(false, Ordering::Release);
+        status.last_err.store(0, Ordering::Release);
+
+        let show_live = !has_baseline;
+        let res = parallel_scan(pool, scan_root_wide, stop_flag, |p, w, t| {
+            if show_live && !stop_flag.load(Ordering::Relaxed) {
+                status.pcm.store(p, Ordering::Release);
+                status.wav.store(w, Ordering::Release);
+                status.txt.store(t, Ordering::Release);
+                shared.notify_ui();
+            }
+        });
+
+        if let Some((sp, sw, st)) = res {
+            has_baseline = true;
+            status.pcm.store(sp, Ordering::Release);
+            status.wav.store(sw, Ordering::Release);
+            status.txt.store(st, Ordering::Release);
+            status.scanning.store(false, Ordering::Release);
+            shared.notify_ui();
+        } else {
+            break;
+        }
+
+        unsafe {
+            WaitForMultipleObjects(1, &wake_event, 0, 2500);
+        }
+    }
+}
+
 fn folder_watcher_thread(
     dir_path: PathBuf,
     status: Arc<FolderStatus>,
@@ -573,7 +636,8 @@ fn folder_watcher_thread(
     let completed_scan: Arc<Mutex<Option<(u64, u64, u64, u64)>>> = Arc::new(Mutex::new(None));
     let mut current_scan_id: u64 = 0;
     let mut scan_cancel = Arc::new(AtomicBool::new(false));
-    let mut buf: Vec<u64> = vec![0u64; 65536 / 8];
+    // 32 КБ безопасно для SMB и быстро для локальных дисков
+    let mut buf: Vec<u64> = vec![0u64; 32768 / 8];
     let wake_usize = wake_event as usize;
 
     loop {
@@ -582,7 +646,9 @@ fn folder_watcher_thread(
         }
 
         let Some((_canon, watch_wide, scan_root_wide)) = normalize_paths(&dir_path) else {
+            let err = unsafe { GetLastError() };
             status.error.store(true, Ordering::Release);
+            status.last_err.store(err, Ordering::Release);
             status.scanning.store(false, Ordering::Release);
             shared.notify_ui();
             unsafe {
@@ -603,11 +669,25 @@ fn folder_watcher_thread(
             )
         };
         if dir_handle == INVALID_HANDLE_VALUE {
-            status.error.store(true, Ordering::Release);
-            status.scanning.store(false, Ordering::Release);
-            shared.notify_ui();
-            unsafe {
-                WaitForMultipleObjects(1, &wake_event, 0, 2000);
+            let err = unsafe { GetLastError() };
+            if can_access_dir(&scan_root_wide) {
+                run_polling_loop(
+                    &scan_root_wide,
+                    &status,
+                    &shared,
+                    &pool,
+                    wake_event,
+                    &stop_flag,
+                    &force_rescan,
+                );
+            } else {
+                status.error.store(true, Ordering::Release);
+                status.last_err.store(err, Ordering::Release);
+                status.scanning.store(false, Ordering::Release);
+                shared.notify_ui();
+                unsafe {
+                    WaitForMultipleObjects(1, &wake_event, 0, 2000);
+                }
             }
             continue;
         }
@@ -617,11 +697,15 @@ fn folder_watcher_thread(
             unsafe {
                 CloseHandle(dir_handle);
             }
-            status.error.store(true, Ordering::Release);
-            shared.notify_ui();
-            unsafe {
-                WaitForMultipleObjects(1, &wake_event, 0, 2000);
-            }
+            run_polling_loop(
+                &scan_root_wide,
+                &status,
+                &shared,
+                &pool,
+                wake_event,
+                &stop_flag,
+                &force_rescan,
+            );
             continue;
         }
 
@@ -640,19 +724,34 @@ fn folder_watcher_thread(
             )
         };
         if !armed {
+            let err = unsafe { GetLastError() };
             unsafe {
                 CloseHandle(dir_event);
                 CloseHandle(dir_handle);
             }
-            status.error.store(true, Ordering::Release);
-            shared.notify_ui();
-            unsafe {
-                WaitForMultipleObjects(1, &wake_event, 0, 2000);
+            if can_access_dir(&scan_root_wide) {
+                run_polling_loop(
+                    &scan_root_wide,
+                    &status,
+                    &shared,
+                    &pool,
+                    wake_event,
+                    &stop_flag,
+                    &force_rescan,
+                );
+            } else {
+                status.error.store(true, Ordering::Release);
+                status.last_err.store(err, Ordering::Release);
+                shared.notify_ui();
+                unsafe {
+                    WaitForMultipleObjects(1, &wake_event, 0, 2000);
+                }
             }
             continue;
         }
 
         status.error.store(false, Ordering::Release);
+        status.last_err.store(0, Ordering::Release);
 
         let mut pcm: u64 = 0;
         let mut wav: u64 = 0;
@@ -663,6 +762,8 @@ fn folder_watcher_thread(
         let mut debounce_deadline: Option<Instant> = None;
         let mut debounce_cap: Option<Instant> = None;
         let mut watch_pending = true;
+        let mut received_any_notify = false;
+        let mut fallback_to_polling = false;
 
         let launch_scan = |current_scan_id: &mut u64,
                            scan_cancel: &mut Arc<AtomicBool>,
@@ -788,10 +889,35 @@ fn folder_watcher_thread(
                 watch_pending = false;
 
                 if ok == 0 {
-                    status.error.store(true, Ordering::Release);
-                    shared.notify_ui();
+                    let err = unsafe { GetLastError() };
+                    // Если SMB сервер асинхронно отверг ReadDirectoryChangesExW — пробуем ReadDirectoryChangesW
+                    if !received_any_notify && use_ex {
+                        use_ex = false;
+                        let rearmed = unsafe {
+                            issue_watch(
+                                dir_handle,
+                                buf.as_mut_ptr() as *mut c_void,
+                                buf_len_bytes,
+                                &mut overlapped,
+                                &mut use_ex,
+                            )
+                        };
+                        if rearmed {
+                            watch_pending = true;
+                            continue;
+                        }
+                    }
+                    if can_access_dir(&scan_root_wide) {
+                        fallback_to_polling = true;
+                    } else {
+                        status.error.store(true, Ordering::Release);
+                        status.last_err.store(err, Ordering::Release);
+                        shared.notify_ui();
+                    }
                     break;
                 }
+
+                received_any_notify = true;
 
                 if bytes_returned == 0 {
                     if scan_in_flight {
@@ -844,8 +970,14 @@ fn folder_watcher_thread(
                     )
                 };
                 if !rearmed {
-                    status.error.store(true, Ordering::Release);
-                    shared.notify_ui();
+                    let err = unsafe { GetLastError() };
+                    if can_access_dir(&scan_root_wide) {
+                        fallback_to_polling = true;
+                    } else {
+                        status.error.store(true, Ordering::Release);
+                        status.last_err.store(err, Ordering::Release);
+                        shared.notify_ui();
+                    }
                     break;
                 }
                 watch_pending = true;
@@ -869,7 +1001,17 @@ fn folder_watcher_thread(
             CloseHandle(dir_handle);
         }
 
-        if !stop_flag.load(Ordering::Acquire) && status.error.load(Ordering::Acquire) {
+        if fallback_to_polling && !stop_flag.load(Ordering::Acquire) {
+            run_polling_loop(
+                &scan_root_wide,
+                &status,
+                &shared,
+                &pool,
+                wake_event,
+                &stop_flag,
+                &force_rescan,
+            );
+        } else if !stop_flag.load(Ordering::Acquire) && status.error.load(Ordering::Acquire) {
             unsafe {
                 WaitForMultipleObjects(1, &wake_event, 0, 2000);
             }
