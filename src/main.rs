@@ -21,11 +21,11 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC,
     CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, Ellipse,
-    EndPaint, FillRect, GetDC, GetTextExtentPoint32W, HFONT, HGDIOBJ, InvalidateRect, ReleaseDC,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    PS_SOLID, SRCCOPY, TRANSPARENT,
+    EndPaint, FillRect, GetDC, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
+    ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DIB_RGB_COLORS, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -38,45 +38,43 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowRect, KillTimer, LoadCursorW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS,
-    CS_HREDRAW, CS_VREDRAW, HICON, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_ARROW,
-    MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, WM_APP, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_LBUTTONDBLCLK, WM_NCHITTEST,
-    WM_NCLBUTTONDBLCLK, WM_NCRBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetMessageW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    IsDialogMessageW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
+    HICON, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_ARROW, MF_CHECKED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_LBUTTONDBLCLK, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCRBUTTONUP, WM_NULL, WM_PAINT,
+    WM_RBUTTONUP, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
-use watcher::{clean_display_path, deduplicate_folders, SharedState, WatcherEngine};
+use watcher::{
+    clean_display_path, deduplicate_folders, ProfileInput, ProfileSnapshot, SharedState,
+    WatcherEngine,
+};
 
 const WM_APP_TRAY: u32 = WM_APP + 1;
 const WM_APP_UPDATE: u32 = WM_APP + 2;
 const WM_APP_FOLDERS_PICKED: u32 = WM_APP + 3;
 const IDT_COALESCE: usize = 1;
 
-const IDM_PICK_FOLDERS: i32 = 1001;
-const IDM_ADD_FOLDERS: i32 = 1002;
-const IDM_RESCAN: i32 = 1003;
-const IDM_TOGGLE_BAR: i32 = 1004;
-const IDM_TOGGLE_TOPMOST: i32 = 1005;
-const IDM_EXIT: i32 = 1006;
-const IDM_CLEAR_ALL: i32 = 1007;
+const ES_AUTOHSCROLL: u32 = 0x0080;
+const EM_SETSEL: u32 = 0x00B1;
+const BS_DEFPUSHBUTTON: u32 = 0x0001;
+const BS_PUSHBUTTON: u32 = 0x0000;
+const WM_NEXTDLGCTL: u32 = 0x0028;
 
-const IDM_SIZE_SMALL: i32 = 1010;
-const IDM_SIZE_MEDIUM: i32 = 1011;
-const IDM_SIZE_LARGE: i32 = 1012;
-
-const IDM_OPEN_BASE: i32 = 2000;
-const IDM_REMOVE_BASE: i32 = 4000;
-
-#[derive(Copy, Clone)]
-enum PickerMode {
-    Replace,
-    Add,
+#[derive(Clone)]
+enum PickerTarget {
+    CreateProfile(String),
+    ReplaceProfileDirs(u64),
+    AddProfileDirs(u64),
 }
 
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -106,10 +104,11 @@ impl BarSize {
 
 struct BarMetrics {
     font_height: i32,
-    height: i32,
+    row_height: i32,
     pad_left: i32,
     dot_size: i32,
     dot_gap: i32,
+    name_gap: i32,
     pad_right: i32,
     radius: i32,
 }
@@ -119,33 +118,43 @@ impl BarMetrics {
         match size {
             BarSize::Small => Self {
                 font_height: -((17 * dpi as i32 + 72) / 144),
-                height: scale(23, dpi),
+                row_height: scale(23, dpi),
                 pad_left: scale(8, dpi),
                 dot_size: scale(5, dpi),
                 dot_gap: scale(10, dpi),
+                name_gap: scale(10, dpi),
                 pad_right: scale(9, dpi),
                 radius: scale(6, dpi),
             },
             BarSize::Medium => Self {
                 font_height: -((20 * dpi as i32 + 72) / 144),
-                height: scale(30, dpi),
+                row_height: scale(29, dpi),
                 pad_left: scale(10, dpi),
                 dot_size: scale(7, dpi),
                 dot_gap: scale(13, dpi),
+                name_gap: scale(12, dpi),
                 pad_right: scale(11, dpi),
                 radius: scale(8, dpi),
             },
             BarSize::Large => Self {
                 font_height: -((26 * dpi as i32 + 72) / 144),
-                height: scale(40, dpi),
+                row_height: scale(38, dpi),
                 pad_left: scale(14, dpi),
                 dot_size: scale(9, dpi),
                 dot_gap: scale(17, dpi),
+                name_gap: scale(16, dpi),
                 pad_right: scale(15, dpi),
                 radius: scale(10, dpi),
             },
         }
     }
+}
+
+#[derive(Clone)]
+struct ProfileData {
+    id: u64,
+    name: String,
+    dirs: Vec<PathBuf>,
 }
 
 #[inline]
@@ -206,7 +215,7 @@ fn badge_text(total: u64, has_dirs: bool, all_error: bool) -> String {
 }
 
 struct AppConfig {
-    dirs: Vec<PathBuf>,
+    profiles: Vec<ProfileData>,
     show_bar: bool,
     always_on_top: bool,
     bar_size: BarSize,
@@ -217,7 +226,7 @@ struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            dirs: Vec::new(),
+            profiles: Vec::new(),
             show_bar: true,
             always_on_top: true,
             bar_size: BarSize::Medium,
@@ -240,21 +249,77 @@ fn load_config() -> AppConfig {
     let Ok(content) = std::fs::read_to_string(path) else {
         return cfg;
     };
-    for line in content.lines() {
+
+    let mut next_id = 1u64;
+    let mut cur_name: Option<String> = None;
+    let mut cur_dirs: Vec<PathBuf> = Vec::new();
+    let mut in_profile = false;
+    let mut legacy_dirs: Vec<PathBuf> = Vec::new();
+
+    let flush = |profiles: &mut Vec<ProfileData>,
+                 next_id: &mut u64,
+                 name: Option<String>,
+                 dirs: Vec<PathBuf>| {
+        let label = name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Профиль {}", *next_id));
+        profiles.push(ProfileData {
+            id: *next_id,
+            name: label,
+            dirs: deduplicate_folders(dirs),
+        });
+        *next_id += 1;
+    };
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[profile]" {
+            if in_profile {
+                flush(
+                    &mut cfg.profiles,
+                    &mut next_id,
+                    cur_name.take(),
+                    std::mem::take(&mut cur_dirs),
+                );
+            }
+            in_profile = true;
+            cur_name = None;
+            cur_dirs.clear();
+            continue;
+        }
         let Some((k, v)) = line.split_once('=') else {
             continue;
         };
-        match k.trim() {
-            "dir" if !v.trim().is_empty() => cfg.dirs.push(PathBuf::from(v.trim())),
-            "show_bar" => cfg.show_bar = v.trim() != "0",
-            "always_on_top" => cfg.always_on_top = v.trim() != "0",
-            "bar_size" => cfg.bar_size = BarSize::from_str(v.trim()),
-            "pos_x" => cfg.pos_x = v.trim().parse().ok(),
-            "pos_y" => cfg.pos_y = v.trim().parse().ok(),
-            _ => {}
+        let key = k.trim();
+        let val = v.trim();
+        if in_profile {
+            match key {
+                "name" if !val.is_empty() => cur_name = Some(val.to_string()),
+                "dir" if !val.is_empty() => cur_dirs.push(PathBuf::from(val)),
+                _ => {}
+            }
+        } else {
+            match key {
+                "dir" if !val.is_empty() => legacy_dirs.push(PathBuf::from(val)),
+                "show_bar" => cfg.show_bar = val != "0",
+                "always_on_top" => cfg.always_on_top = val != "0",
+                "bar_size" => cfg.bar_size = BarSize::from_str(val),
+                "pos_x" => cfg.pos_x = val.parse().ok(),
+                "pos_y" => cfg.pos_y = val.parse().ok(),
+                _ => {}
+            }
         }
     }
-    cfg.dirs = deduplicate_folders(cfg.dirs);
+
+    if in_profile {
+        flush(&mut cfg.profiles, &mut next_id, cur_name, cur_dirs);
+    } else if !legacy_dirs.is_empty() {
+        flush(&mut cfg.profiles, &mut next_id, None, legacy_dirs);
+    }
+
     cfg
 }
 
@@ -276,8 +341,12 @@ fn save_config(state: &UiState) {
             out.push_str(&format!("pos_x={x}\npos_y={y}\n"));
         }
     }
-    for d in state.dirs.borrow().iter() {
-        out.push_str(&format!("dir={}\n", d.to_string_lossy()));
+    for p in state.profiles.borrow().iter() {
+        out.push_str("\n[profile]\n");
+        out.push_str(&format!("name={}\n", p.name));
+        for d in &p.dirs {
+            out.push_str(&format!("dir={}\n", d.to_string_lossy()));
+        }
     }
     let _ = std::fs::write(path, out);
 }
@@ -286,8 +355,9 @@ struct UiState {
     hwnd: Cell<HWND>,
     shared: Arc<SharedState>,
     engine: RefCell<Option<WatcherEngine>>,
-    dirs: RefCell<Vec<PathBuf>>,
-    picked_slot: Arc<Mutex<Option<(PickerMode, Vec<PathBuf>)>>>,
+    profiles: RefCell<Vec<ProfileData>>,
+    next_profile_id: Cell<u64>,
+    picked_slot: Arc<Mutex<Option<(PickerTarget, Vec<PathBuf>)>>>,
     picking_active: Arc<AtomicBool>,
     show_bar: Cell<bool>,
     always_on_top: Cell<bool>,
@@ -310,6 +380,303 @@ thread_local! {
 
 fn get_ui_state() -> Option<Rc<UiState>> {
     UI_STATE.with(|cell| cell.borrow().as_ref().cloned())
+}
+
+// --- Модальное окно ввода названия профиля ---
+struct PromptState {
+    h_edit: HWND,
+    bg_brush: HBRUSH,
+    done: bool,
+    result: Option<String>,
+}
+
+thread_local! {
+    static PROMPT_STATE: RefCell<Option<PromptState>> = const { RefCell::new(None) };
+    static PROMPT_CLASS_REG: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "system" fn prompt_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CTLCOLORSTATIC => {
+            let bg = PROMPT_STATE.with(|c| c.borrow().as_ref().map(|s| s.bg_brush));
+            if let Some(br) = bg {
+                SetBkMode(wparam as HDC, TRANSPARENT as i32);
+                return br as LRESULT;
+            }
+        }
+        WM_COMMAND => {
+            let id = wparam & 0xFFFF;
+            if id == 1 {
+                let h_edit = PROMPT_STATE.with(|c| c.borrow().as_ref().map(|s| s.h_edit));
+                if let Some(edit) = h_edit {
+                    let len = GetWindowTextLengthW(edit);
+                    let mut buf = vec![0u16; (len as usize) + 1];
+                    let actual = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
+                    let text = String::from_utf16_lossy(&buf[..actual.max(0) as usize])
+                        .trim()
+                        .to_string();
+                    if text.is_empty() {
+                        SendMessageW(hwnd, WM_NEXTDLGCTL, edit as usize, 1);
+                        return 0;
+                    }
+                    PROMPT_STATE.with(|c| {
+                        if let Some(ref mut st) = *c.borrow_mut() {
+                            st.result = Some(text);
+                            st.done = true;
+                        }
+                    });
+                    DestroyWindow(hwnd);
+                }
+                return 0;
+            } else if id == 2 {
+                PROMPT_STATE.with(|c| {
+                    if let Some(ref mut st) = *c.borrow_mut() {
+                        st.result = None;
+                        st.done = true;
+                    }
+                });
+                DestroyWindow(hwnd);
+                return 0;
+            }
+        }
+        WM_CLOSE => {
+            PROMPT_STATE.with(|c| {
+                if let Some(ref mut st) = *c.borrow_mut() {
+                    st.result = None;
+                    st.done = true;
+                }
+            });
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn prompt_profile_name(title: &str, default_name: &str, dpi: u32) -> Option<String> {
+    let hinstance: HINSTANCE = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let class_name = to_wide("AudioCounterPromptClass");
+    let bg_brush = unsafe { CreateSolidBrush(rgb(245, 245, 247)) };
+
+    let already_reg = PROMPT_CLASS_REG.with(|c| c.get());
+    if !already_reg {
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(prompt_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
+            hbrBackground: bg_brush,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        unsafe {
+            RegisterClassExW(&wc);
+        }
+        PROMPT_CLASS_REG.with(|c| c.set(true));
+    }
+
+    let win_w = scale(320, dpi);
+    let win_h = scale(136, dpi);
+    let mut work = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    unsafe {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, 0);
+    }
+    let pos_x = work.left + (work.right - work.left - win_w) / 2;
+    let pos_y = work.top + (work.bottom - work.top - win_h) / 2;
+
+    let h_dlg = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
+            class_name.as_ptr(),
+            to_wide(title).as_ptr(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            pos_x,
+            pos_y,
+            win_w,
+            win_h,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        )
+    };
+    if h_dlg.is_null() {
+        if !already_reg {
+            unsafe { DeleteObject(bg_brush as HGDIOBJ); }
+        }
+        return None;
+    }
+
+    let font_h = -((9 * dpi as i32 + 36) / 72);
+    let h_font = unsafe {
+        CreateFontW(
+            font_h,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            (DEFAULT_PITCH as u32) | (FF_DONTCARE as u32),
+            to_wide("Segoe UI").as_ptr(),
+        )
+    };
+
+    let pad = scale(14, dpi);
+    let mut client = RECT {
+        left: 0,
+        top: 0,
+        right: win_w,
+        bottom: win_h,
+    };
+    unsafe {
+        GetClientRect(h_dlg, &mut client);
+    }
+    let cw = client.right - client.left;
+
+    let h_label = unsafe {
+        CreateWindowExW(
+            0,
+            to_wide("STATIC").as_ptr(),
+            to_wide("Название профиля:").as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            pad,
+            scale(12, dpi),
+            cw - pad * 2,
+            scale(18, dpi),
+            h_dlg,
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        )
+    };
+    let h_edit = unsafe {
+        CreateWindowExW(
+            0,
+            to_wide("EDIT").as_ptr(),
+            to_wide(default_name).as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
+            pad,
+            scale(33, dpi),
+            cw - pad * 2,
+            scale(24, dpi),
+            h_dlg,
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        )
+    };
+    let btn_w = scale(84, dpi);
+    let btn_h = scale(26, dpi);
+    let btn_y = scale(67, dpi);
+    let h_ok = unsafe {
+        CreateWindowExW(
+            0,
+            to_wide("BUTTON").as_ptr(),
+            to_wide("ОК").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+            cw - pad - btn_w * 2 - scale(8, dpi),
+            btn_y,
+            btn_w,
+            btn_h,
+            h_dlg,
+            1usize as _,
+            hinstance,
+            std::ptr::null(),
+        )
+    };
+    let h_cancel = unsafe {
+        CreateWindowExW(
+            0,
+            to_wide("BUTTON").as_ptr(),
+            to_wide("Отмена").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+            cw - pad - btn_w,
+            btn_y,
+            btn_w,
+            btn_h,
+            h_dlg,
+            2usize as _,
+            hinstance,
+            std::ptr::null(),
+        )
+    };
+
+    unsafe {
+        for ctrl in [h_label, h_edit, h_ok, h_cancel] {
+            SendMessageW(ctrl, WM_SETFONT, h_font as usize, 1);
+        }
+    }
+
+    PROMPT_STATE.with(|c| {
+        *c.borrow_mut() = Some(PromptState {
+            h_edit,
+            bg_brush,
+            done: false,
+            result: None,
+        });
+    });
+
+    unsafe {
+        ShowWindow(h_dlg, SW_SHOWNORMAL);
+        SetForegroundWindow(h_dlg);
+        SendMessageW(h_dlg, WM_NEXTDLGCTL, h_edit as usize, 1);
+        SendMessageW(h_edit, EM_SETSEL, 0, -1);
+    }
+
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    loop {
+        let done = PROMPT_STATE.with(|c| c.borrow().as_ref().map(|s| s.done).unwrap_or(true));
+        if done {
+            break;
+        }
+        let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
+        if ret <= 0 {
+            if ret == 0 {
+                unsafe {
+                    PostQuitMessage(msg.wParam as i32);
+                }
+            }
+            break;
+        }
+        if unsafe { IsDialogMessageW(h_dlg, &msg) } != 0 {
+            continue;
+        }
+        unsafe {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    let result = PROMPT_STATE.with(|c| c.borrow_mut().take().and_then(|s| s.result));
+    unsafe {
+        DeleteObject(h_font as HGDIOBJ);
+        if already_reg {
+            DeleteObject(bg_brush as HGDIOBJ);
+        }
+    }
+    result
 }
 
 fn create_fonts_for_dpi(dpi: u32, size: BarSize) -> (HFONT, HFONT) {
@@ -509,82 +876,70 @@ fn fill_tip(buf: &mut [u16; 128], text: &str) {
     buf[i] = 0;
 }
 
-fn build_tooltip(state: &UiState) -> String {
-    let snap = state.shared.snapshot();
-    let dirs = state.dirs.borrow();
-    if dirs.is_empty() {
-        return "Выберите папки (.pcm / .wav / .txt)".to_string();
+fn build_tooltip(snaps: &[ProfileSnapshot]) -> String {
+    if snaps.is_empty() {
+        return "Нет профилей — ПКМ → Создать профиль".to_string();
     }
-    if snap.all_error {
-        let code = if snap.last_error_code != 0 {
-            format!(" (код {})", snap.last_error_code)
-        } else {
-            String::new()
-        };
-        return if dirs.len() == 1 {
-            format!("Папка недоступна{code}:\n{}", dirs[0].to_string_lossy())
-        } else {
-            format!("Все папки недоступны ({}){code}", dirs.len())
-        };
+    if snaps.len() == 1 {
+        let s = &snaps[0];
+        if s.folder_count == 0 {
+            return format!("{}: нет папок", s.name);
+        }
+        if s.all_error {
+            let code = if s.last_error_code != 0 {
+                format!(" (код {})", s.last_error_code)
+            } else {
+                String::new()
+            };
+            return format!("{}: папка недоступна{code}", s.name);
+        }
+        let scan = if s.any_scanning { " [скан...]" } else { "" };
+        return format!(
+            "{}{scan}\nВойсов: {} | SMS: {}",
+            s.name,
+            format_count(s.voices_total),
+            format_count(s.sms_total)
+        );
     }
 
-    let scan_tag = if snap.any_scanning { " [скан...]" } else { "" };
-    let err_tag = if snap.any_error {
-        format!(" (! недоступно: {})", snap.error_count)
-    } else {
-        String::new()
-    };
-
-    if dirs.len() == 1 {
-        format!(
-            "Войсов: {} | SMS: {}{scan_tag}{err_tag}\n{}",
-            format_count(snap.voices_total),
-            format_count(snap.sms_total),
-            dirs[0].to_string_lossy()
-        )
-    } else {
-        let names: Vec<String> = dirs
-            .iter()
-            .take(4)
-            .map(|p| {
-                p.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| p.to_string_lossy().into_owned())
-            })
-            .collect();
-        let more = if dirs.len() > 4 {
-            format!(" и ещё {}", dirs.len() - 4)
+    let mut lines = Vec::new();
+    for s in snaps.iter().take(4) {
+        if s.all_error {
+            lines.push(format!("{}: ошибка ({})", s.name, s.last_error_code));
         } else {
-            String::new()
-        };
-        format!(
-            "Войсов: {} | SMS: {}{scan_tag}{err_tag}\nПапок ({}): {}{more}",
-            format_count(snap.voices_total),
-            format_count(snap.sms_total),
-            dirs.len(),
-            names.join(", ")
-        )
+            lines.push(format!(
+                "{}: В {} | S {}",
+                s.name,
+                format_count(s.voices_total),
+                format_count(s.sms_total)
+            ));
+        }
     }
+    if snaps.len() > 4 {
+        lines.push(format!("...и ещё {}", snaps.len() - 4));
+    }
+    lines.join("\n")
 }
 
-fn sync_tray_icon(state: &UiState, add: bool) {
+fn sync_tray_icon(state: &UiState, add: bool, snaps: &[ProfileSnapshot]) {
     let hwnd = state.hwnd.get();
     if hwnd.is_null() {
         return;
     }
-    let snap = state.shared.snapshot();
-    let total_all = snap.voices_total + snap.sms_total;
-    let b_text = badge_text(total_all, snap.folder_count > 0, snap.all_error);
+    let has_any_dirs = snaps.iter().any(|s| s.folder_count > 0);
+    let all_error = has_any_dirs && snaps.iter().filter(|s| s.folder_count > 0).all(|s| s.all_error);
+    let any_scanning = snaps.iter().any(|s| s.any_scanning);
+    let any_error = snaps.iter().any(|s| s.any_error);
+    let total_all: u64 = snaps.iter().map(|s| s.voices_total + s.sms_total).sum();
+
+    let b_text = badge_text(total_all, has_any_dirs, all_error);
     let sm = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    let key = format!(
-        "{b_text}:{}:{}:{sm}",
-        snap.any_scanning as u8, snap.any_error as u8
-    );
+    let key = format!("{b_text}:{}:{}:{sm}", any_scanning as u8, any_error as u8);
 
     let mut old_icon: HICON = std::ptr::null_mut();
     let mut current_icon = state.tray_hicon.get();
     if add || current_icon.is_null() || key != *state.last_badge_key.borrow() {
-        let new_icon = create_badge_icon(&b_text, snap.any_scanning, snap.any_error);
+        let new_icon = create_badge_icon(&b_text, any_scanning, any_error);
         if !new_icon.is_null() {
             old_icon = current_icon;
             current_icon = new_icon;
@@ -604,7 +959,7 @@ fn sync_tray_icon(state: &UiState, add: bool) {
     };
     nid.uCallbackMessage = WM_APP_TRAY;
     nid.hIcon = current_icon;
-    fill_tip(&mut nid.szTip, &build_tooltip(state));
+    fill_tip(&mut nid.szTip, &build_tooltip(snaps));
 
     unsafe {
         Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &nid);
@@ -624,21 +979,17 @@ fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
-fn build_segments(state: &UiState) -> Vec<(String, HFONT, u32)> {
-    let fl = state.hfont_label.get();
-    let fv = state.hfont_value.get();
-    let snap = state.shared.snapshot();
-
+fn row_right_segments(snap: &ProfileSnapshot, fl: HFONT, fv: HFONT) -> Vec<(String, HFONT, u32)> {
     if snap.folder_count == 0 {
-        return vec![("Выберите папки...".to_string(), fl, rgb(229, 231, 235))];
+        return vec![("(нет папок)".to_string(), fl, rgb(156, 163, 175))];
     }
     if snap.all_error {
-        let msg = if snap.folder_count == 1 {
-            "Папка недоступна"
+        let msg = if snap.last_error_code != 0 {
+            format!("Недоступно (код {})", snap.last_error_code)
         } else {
-            "Папки недоступны"
+            "Папка недоступна".to_string()
         };
-        return vec![(msg.to_string(), fl, rgb(252, 165, 165))];
+        return vec![(msg, fl, rgb(252, 165, 165))];
     }
     vec![
         ("Войсов: ".to_string(), fl, rgb(156, 163, 175)),
@@ -649,39 +1000,73 @@ fn build_segments(state: &UiState) -> Vec<(String, HFONT, u32)> {
     ]
 }
 
-fn measure_bar_size(state: &UiState, segments: &[(String, HFONT, u32)]) -> (i32, i32) {
+fn measure_text_width(hdc: windows_sys::Win32::Graphics::Gdi::HDC, font: HFONT, text: &str) -> i32 {
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let mut sz = SIZE { cx: 0, cy: 0 };
+    unsafe {
+        let old = SelectObject(hdc, font as HGDIOBJ);
+        GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
+        SelectObject(hdc, old);
+    }
+    sz.cx
+}
+
+/// Возвращает (total_w, total_h, max_name_w)
+fn measure_window_layout(state: &UiState, snaps: &[ProfileSnapshot]) -> (i32, i32, i32) {
     let hwnd = state.hwnd.get();
     let m = BarMetrics::for_size(state.bar_size.get(), state.dpi.get());
+    let fl = state.hfont_label.get();
+    let fv = state.hfont_value.get();
     let hdc = unsafe { GetDC(hwnd) };
-    let mut text_w = 0i32;
+
+    if snaps.is_empty() {
+        let text_w = if hdc.is_null() {
+            160
+        } else {
+            measure_text_width(hdc, fl, "ПКМ → Создать профиль...")
+        };
+        if !hdc.is_null() {
+            unsafe {
+                ReleaseDC(hwnd, hdc);
+            }
+        }
+        return (m.pad_left + m.dot_gap + text_w + m.pad_right, m.row_height, 0);
+    }
+
+    let mut max_name_w = 0i32;
+    let mut max_right_w = 0i32;
 
     if !hdc.is_null() {
-        let mut sz = SIZE { cx: 0, cy: 0 };
-        for (text, font, _) in segments {
-            let wide: Vec<u16> = text.encode_utf16().collect();
-            let old = unsafe { SelectObject(hdc, *font as HGDIOBJ) };
-            unsafe {
-                GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
-                SelectObject(hdc, old);
+        for s in snaps {
+            let nw = measure_text_width(hdc, fv, &s.name);
+            if nw > max_name_w {
+                max_name_w = nw;
             }
-            text_w += sz.cx;
+            let segs = row_right_segments(s, fl, fv);
+            let rw: i32 = segs
+                .iter()
+                .map(|(txt, f, _)| measure_text_width(hdc, *f, txt))
+                .sum();
+            if rw > max_right_w {
+                max_right_w = rw;
+            }
         }
         unsafe {
             ReleaseDC(hwnd, hdc);
         }
     }
 
-    let w = m.pad_left + m.dot_gap + text_w + m.pad_right;
-    (w, m.height)
+    let total_w = m.pad_left + m.dot_gap + max_name_w + m.name_gap + max_right_w + m.pad_right;
+    let total_h = (snaps.len() as i32) * m.row_height;
+    (total_w, total_h, max_name_w)
 }
 
-fn update_bar_geometry(state: &UiState) {
+fn update_bar_geometry(state: &UiState, snaps: &[ProfileSnapshot]) {
     let hwnd = state.hwnd.get();
     if hwnd.is_null() || !state.show_bar.get() {
         return;
     }
-    let segments = build_segments(state);
-    let (new_w, new_h) = measure_bar_size(state, &segments);
+    let (new_w, new_h, _) = measure_window_layout(state, snaps);
 
     let mut cur = RECT {
         left: 0,
@@ -709,22 +1094,35 @@ fn update_bar_geometry(state: &UiState) {
 }
 
 fn refresh_ui(state: &UiState) {
-    sync_tray_icon(state, false);
+    let snaps = state.shared.snapshots();
+    sync_tray_icon(state, false, &snaps);
     if state.show_bar.get() {
-        update_bar_geometry(state);
+        update_bar_geometry(state, &snaps);
         unsafe {
             InvalidateRect(state.hwnd.get(), std::ptr::null(), 0);
         }
     }
 }
 
-fn apply_directories(state: &UiState, new_dirs: Vec<PathBuf>) {
-    let actual = if let Some(ref mut eng) = *state.engine.borrow_mut() {
-        eng.set_directories(new_dirs)
-    } else {
-        deduplicate_folders(new_dirs)
-    };
-    *state.dirs.borrow_mut() = actual;
+fn sync_engine_profiles(state: &UiState) {
+    let inputs: Vec<ProfileInput> = state
+        .profiles
+        .borrow()
+        .iter()
+        .map(|p| ProfileInput {
+            id: p.id,
+            name: p.name.clone(),
+            dirs: p.dirs.clone(),
+        })
+        .collect();
+
+    if let Some(ref mut eng) = *state.engine.borrow_mut() {
+        let deduped_lists = eng.apply_profiles(inputs);
+        let mut profs = state.profiles.borrow_mut();
+        for (p, deduped) in profs.iter_mut().zip(deduped_lists.into_iter()) {
+            p.dirs = deduped;
+        }
+    }
     save_config(state);
     refresh_ui(state);
 }
@@ -738,28 +1136,32 @@ fn set_bar_size(state: &UiState, new_size: BarSize) {
             ShowWindow(state.hwnd.get(), SW_SHOWNOACTIVATE);
         }
     }
-    update_bar_geometry(state);
+    let snaps = state.shared.snapshots();
+    update_bar_geometry(state, &snaps);
     unsafe {
         InvalidateRect(state.hwnd.get(), std::ptr::null(), 0);
     }
     save_config(state);
 }
 
-fn open_folder_picker(state: &Rc<UiState>, mode: PickerMode) {
-    if state.picking_active.swap(true, Ordering::AcqRel) {
-        return;
-    }
+fn start_folder_picker_thread(state: &Rc<UiState>, target: PickerTarget, start_dir: Option<PathBuf>) {
     let hwnd_raw = state.hwnd.get() as usize;
-    let start_dir = state.dirs.borrow().last().cloned();
     let slot = Arc::clone(&state.picked_slot);
     let active = Arc::clone(&state.picking_active);
 
     std::thread::spawn(move || {
-        let title = match mode {
-            PickerMode::Replace => "Выберите одну или несколько папок (Ctrl/Shift)",
-            PickerMode::Add => "Добавить папки (Ctrl/Shift для нескольких)",
+        let title = match &target {
+            PickerTarget::CreateProfile(name) => {
+                format!("Папки для профиля «{name}» (Ctrl/Shift для нескольких)")
+            }
+            PickerTarget::ReplaceProfileDirs(_) => {
+                "Выберите папки профиля (Ctrl/Shift для нескольких)".to_string()
+            }
+            PickerTarget::AddProfileDirs(_) => {
+                "Добавить папки в профиль (Ctrl/Shift для нескольких)".to_string()
+            }
         };
-        let mut dialog = rfd::FileDialog::new().set_title(title);
+        let mut dialog = rfd::FileDialog::new().set_title(&title);
         if let Some(ref d) = start_dir {
             if d.is_dir() {
                 dialog = dialog.set_directory(d);
@@ -770,13 +1172,83 @@ fn open_folder_picker(state: &Rc<UiState>, mode: PickerMode) {
 
         if let Some(paths) = picked {
             if !paths.is_empty() {
-                *slot.lock().unwrap() = Some((mode, paths));
+                *slot.lock().unwrap() = Some((target, paths));
                 unsafe {
                     PostMessageW(hwnd_raw as HWND, WM_APP_FOLDERS_PICKED, 0, 0);
                 }
             }
         }
     });
+}
+
+fn create_profile_flow(state: &Rc<UiState>) {
+    if state.picking_active.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let default_name = format!("Профиль {}", state.profiles.borrow().len() + 1);
+    let Some(name) = prompt_profile_name("Новый профиль", &default_name, state.dpi.get()) else {
+        state.picking_active.store(false, Ordering::Release);
+        return;
+    };
+    let start_dir = state
+        .profiles
+        .borrow()
+        .last()
+        .and_then(|p| p.dirs.last().cloned());
+    start_folder_picker_thread(state, PickerTarget::CreateProfile(name), start_dir);
+}
+
+fn rename_profile_flow(state: &Rc<UiState>, profile_id: u64) {
+    if state.picking_active.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let current_name = state
+        .profiles
+        .borrow()
+        .iter()
+        .find(|p| p.id == profile_id)
+        .map(|p| p.name.clone());
+    let Some(cur) = current_name else {
+        state.picking_active.store(false, Ordering::Release);
+        return;
+    };
+
+    let res = prompt_profile_name("Переименовать профиль", &cur, state.dpi.get());
+    state.picking_active.store(false, Ordering::Release);
+
+    if let Some(new_name) = res {
+        if let Some(p) = state
+            .profiles
+            .borrow_mut()
+            .iter_mut()
+            .find(|p| p.id == profile_id)
+        {
+            p.name = new_name.clone();
+        }
+        if let Some(ref eng) = *state.engine.borrow() {
+            eng.rename_profile(profile_id, &new_name);
+        }
+        save_config(state);
+        refresh_ui(state);
+    }
+}
+
+fn pick_dirs_for_profile(state: &Rc<UiState>, profile_id: u64, replace: bool) {
+    if state.picking_active.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let start_dir = state
+        .profiles
+        .borrow()
+        .iter()
+        .find(|p| p.id == profile_id)
+        .and_then(|p| p.dirs.last().cloned());
+    let target = if replace {
+        PickerTarget::ReplaceProfileDirs(profile_id)
+    } else {
+        PickerTarget::AddProfileDirs(profile_id)
+    };
+    start_folder_picker_thread(state, target, start_dir);
 }
 
 fn open_in_explorer(hwnd: HWND, dir: &Path) {
@@ -794,7 +1266,121 @@ fn open_in_explorer(hwnd: HWND, dir: &Path) {
     }
 }
 
-fn show_context_menu(state: &Rc<UiState>) {
+enum MenuAction {
+    CreateProfile,
+    RescanAll,
+    ToggleBar,
+    ToggleTopmost,
+    SetSize(BarSize),
+    Exit,
+    RenameProfile(u64),
+    ReplaceProfileDirs(u64),
+    AddProfileDirs(u64),
+    RescanProfile(u64),
+    DeleteProfile(u64),
+    OpenDir(PathBuf),
+    RemoveProfileDir(u64, usize),
+}
+
+fn push_action(actions: &mut Vec<MenuAction>, act: MenuAction) -> usize {
+    actions.push(act);
+    actions.len()
+}
+
+unsafe fn populate_profile_submenu(
+    sub: windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
+    p: &ProfileData,
+    actions: &mut Vec<MenuAction>,
+) {
+    let id_add = push_action(actions, MenuAction::AddProfileDirs(p.id));
+    AppendMenuW(sub, MF_STRING, id_add, to_wide("Добавить папки...").as_ptr());
+
+    let id_rep = push_action(actions, MenuAction::ReplaceProfileDirs(p.id));
+    AppendMenuW(sub, MF_STRING, id_rep, to_wide("Выбрать папки заново...").as_ptr());
+
+    let id_ren = push_action(actions, MenuAction::RenameProfile(p.id));
+    AppendMenuW(sub, MF_STRING, id_ren, to_wide("Переименовать...").as_ptr());
+
+    if !p.dirs.is_empty() {
+        let rm_sub = CreatePopupMenu();
+        if !rm_sub.is_null() {
+            for (idx, d) in p.dirs.iter().enumerate() {
+                let id = push_action(actions, MenuAction::RemoveProfileDir(p.id, idx));
+                let label = format!("{}. {}", idx + 1, d.to_string_lossy());
+                AppendMenuW(rm_sub, MF_STRING, id, to_wide(&label).as_ptr());
+            }
+            AppendMenuW(
+                sub,
+                MF_STRING | MF_POPUP,
+                rm_sub as usize,
+                to_wide(&format!("Убрать папку ({})", p.dirs.len())).as_ptr(),
+            );
+        }
+
+        if p.dirs.len() == 1 {
+            let id_open = push_action(actions, MenuAction::OpenDir(p.dirs[0].clone()));
+            AppendMenuW(
+                sub,
+                MF_STRING,
+                id_open,
+                to_wide("Открыть в Проводнике").as_ptr(),
+            );
+        } else {
+            let open_sub = CreatePopupMenu();
+            if !open_sub.is_null() {
+                for (idx, d) in p.dirs.iter().enumerate() {
+                    let id = push_action(actions, MenuAction::OpenDir(d.clone()));
+                    let label = format!("{}. {}", idx + 1, d.to_string_lossy());
+                    AppendMenuW(open_sub, MF_STRING, id, to_wide(&label).as_ptr());
+                }
+                AppendMenuW(
+                    sub,
+                    MF_STRING | MF_POPUP,
+                    open_sub as usize,
+                    to_wide("Открыть в Проводнике").as_ptr(),
+                );
+            }
+        }
+
+        let id_rescan = push_action(actions, MenuAction::RescanProfile(p.id));
+        AppendMenuW(sub, MF_STRING, id_rescan, to_wide("Пересканировать").as_ptr());
+    }
+
+    AppendMenuW(sub, MF_SEPARATOR, 0, std::ptr::null());
+    let id_del = push_action(actions, MenuAction::DeleteProfile(p.id));
+    AppendMenuW(sub, MF_STRING, id_del, to_wide("Удалить профиль").as_ptr());
+}
+
+fn row_at_cursor(state: &UiState) -> Option<usize> {
+    let profs = state.profiles.borrow();
+    if profs.is_empty() {
+        return None;
+    }
+    let mut pt = POINT { x: 0, y: 0 };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe {
+        GetCursorPos(&mut pt);
+        GetWindowRect(state.hwnd.get(), &mut rc);
+    }
+    let m = BarMetrics::for_size(state.bar_size.get(), state.dpi.get());
+    let rel_y = pt.y - rc.top;
+    if rel_y < 0 || m.row_height <= 0 {
+        return None;
+    }
+    let idx = (rel_y / m.row_height) as usize;
+    if idx < profs.len() {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
+fn show_context_menu(state: &Rc<UiState>, clicked_row: Option<usize>) {
     let hwnd = state.hwnd.get();
     let mut pt = POINT { x: 0, y: 0 };
     unsafe {
@@ -805,7 +1391,9 @@ fn show_context_menu(state: &Rc<UiState>) {
         return;
     }
 
-    let dirs = state.dirs.borrow().clone();
+    let profs = state.profiles.borrow().clone();
+    let mut actions: Vec<MenuAction> = Vec::new();
+
     let bar_flag = MF_STRING | if state.show_bar.get() { MF_CHECKED } else { MF_UNCHECKED };
     let top_flag = MF_STRING
         | if state.always_on_top.get() {
@@ -819,81 +1407,58 @@ fn show_context_menu(state: &Rc<UiState>) {
     };
 
     unsafe {
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            IDM_PICK_FOLDERS as usize,
-            to_wide("Выбрать папки...").as_ptr(),
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            IDM_ADD_FOLDERS as usize,
-            to_wide("Добавить папки...").as_ptr(),
-        );
-
-        if !dirs.is_empty() {
-            let remove_menu = CreatePopupMenu();
-            if !remove_menu.is_null() {
-                for (idx, p) in dirs.iter().take(50).enumerate() {
-                    let label = format!("{}. {}", idx + 1, p.to_string_lossy());
-                    AppendMenuW(
-                        remove_menu,
-                        MF_STRING,
-                        (IDM_REMOVE_BASE + idx as i32) as usize,
-                        to_wide(&label).as_ptr(),
-                    );
-                }
-                if dirs.len() > 1 {
-                    AppendMenuW(remove_menu, MF_SEPARATOR, 0, std::ptr::null());
-                    AppendMenuW(
-                        remove_menu,
-                        MF_STRING,
-                        IDM_CLEAR_ALL as usize,
-                        to_wide("Очистить все папки").as_ptr(),
-                    );
-                }
-                let title = format!("Убрать папку ({})", dirs.len());
-                AppendMenuW(
-                    menu,
-                    MF_STRING | MF_POPUP,
-                    remove_menu as usize,
-                    to_wide(&title).as_ptr(),
-                );
-            }
-
-            if dirs.len() == 1 {
-                AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    IDM_OPEN_BASE as usize,
-                    to_wide("Открыть в Проводнике").as_ptr(),
-                );
-            } else {
-                let open_menu = CreatePopupMenu();
-                if !open_menu.is_null() {
-                    for (idx, p) in dirs.iter().take(50).enumerate() {
-                        let label = format!("{}. {}", idx + 1, p.to_string_lossy());
-                        AppendMenuW(
-                            open_menu,
-                            MF_STRING,
-                            (IDM_OPEN_BASE + idx as i32) as usize,
-                            to_wide(&label).as_ptr(),
-                        );
-                    }
+        if let Some(row_idx) = clicked_row {
+            if let Some(p) = profs.get(row_idx) {
+                let row_sub = CreatePopupMenu();
+                if !row_sub.is_null() {
+                    populate_profile_submenu(row_sub, p, &mut actions);
                     AppendMenuW(
                         menu,
                         MF_STRING | MF_POPUP,
-                        open_menu as usize,
-                        to_wide("Открыть в Проводнике").as_ptr(),
+                        row_sub as usize,
+                        to_wide(&format!("Профиль «{}»", p.name)).as_ptr(),
                     );
+                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
                 }
             }
+        }
 
+        let id_create = push_action(&mut actions, MenuAction::CreateProfile);
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            id_create,
+            to_wide("Создать профиль...").as_ptr(),
+        );
+
+        if !profs.is_empty() {
+            let all_sub = CreatePopupMenu();
+            if !all_sub.is_null() {
+                for p in &profs {
+                    let p_sub = CreatePopupMenu();
+                    if !p_sub.is_null() {
+                        populate_profile_submenu(p_sub, p, &mut actions);
+                        AppendMenuW(
+                            all_sub,
+                            MF_STRING | MF_POPUP,
+                            p_sub as usize,
+                            to_wide(&p.name).as_ptr(),
+                        );
+                    }
+                }
+                AppendMenuW(
+                    menu,
+                    MF_STRING | MF_POPUP,
+                    all_sub as usize,
+                    to_wide(&format!("Профили ({})", profs.len())).as_ptr(),
+                );
+            }
+
+            let id_rescan_all = push_action(&mut actions, MenuAction::RescanAll);
             AppendMenuW(
                 menu,
                 MF_STRING,
-                IDM_RESCAN as usize,
+                id_rescan_all,
                 to_wide("Пересканировать всё").as_ptr(),
             );
         }
@@ -902,24 +1467,12 @@ fn show_context_menu(state: &Rc<UiState>) {
 
         let size_menu = CreatePopupMenu();
         if !size_menu.is_null() {
-            AppendMenuW(
-                size_menu,
-                size_flag(BarSize::Small),
-                IDM_SIZE_SMALL as usize,
-                to_wide("Маленький").as_ptr(),
-            );
-            AppendMenuW(
-                size_menu,
-                size_flag(BarSize::Medium),
-                IDM_SIZE_MEDIUM as usize,
-                to_wide("Средний").as_ptr(),
-            );
-            AppendMenuW(
-                size_menu,
-                size_flag(BarSize::Large),
-                IDM_SIZE_LARGE as usize,
-                to_wide("Большой").as_ptr(),
-            );
+            let id_s = push_action(&mut actions, MenuAction::SetSize(BarSize::Small));
+            let id_m = push_action(&mut actions, MenuAction::SetSize(BarSize::Medium));
+            let id_l = push_action(&mut actions, MenuAction::SetSize(BarSize::Large));
+            AppendMenuW(size_menu, size_flag(BarSize::Small), id_s, to_wide("Маленький").as_ptr());
+            AppendMenuW(size_menu, size_flag(BarSize::Medium), id_m, to_wide("Средний").as_ptr());
+            AppendMenuW(size_menu, size_flag(BarSize::Large), id_l, to_wide("Большой").as_ptr());
             AppendMenuW(
                 menu,
                 MF_STRING | MF_POPUP,
@@ -928,20 +1481,15 @@ fn show_context_menu(state: &Rc<UiState>) {
             );
         }
 
-        AppendMenuW(
-            menu,
-            bar_flag,
-            IDM_TOGGLE_BAR as usize,
-            to_wide("Мини-панель на экране").as_ptr(),
-        );
-        AppendMenuW(
-            menu,
-            top_flag,
-            IDM_TOGGLE_TOPMOST as usize,
-            to_wide("Поверх всех окон").as_ptr(),
-        );
+        let id_bar = push_action(&mut actions, MenuAction::ToggleBar);
+        AppendMenuW(menu, bar_flag, id_bar, to_wide("Мини-панель на экране").as_ptr());
+
+        let id_top = push_action(&mut actions, MenuAction::ToggleTopmost);
+        AppendMenuW(menu, top_flag, id_top, to_wide("Поверх всех окон").as_ptr());
+
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(menu, MF_STRING, IDM_EXIT as usize, to_wide("Выход").as_ptr());
+        let id_exit = push_action(&mut actions, MenuAction::Exit);
+        AppendMenuW(menu, MF_STRING, id_exit, to_wide("Выход").as_ptr());
 
         SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(
@@ -956,53 +1504,66 @@ fn show_context_menu(state: &Rc<UiState>) {
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
 
-        if cmd == IDM_PICK_FOLDERS {
-            open_folder_picker(state, PickerMode::Replace);
-        } else if cmd == IDM_ADD_FOLDERS {
-            open_folder_picker(state, PickerMode::Add);
-        } else if cmd == IDM_CLEAR_ALL {
-            apply_directories(state, Vec::new());
-        } else if (IDM_OPEN_BASE..IDM_OPEN_BASE + 1000).contains(&cmd) {
-            let idx = (cmd - IDM_OPEN_BASE) as usize;
-            if let Some(p) = dirs.get(idx) {
-                open_in_explorer(hwnd, p);
+        if cmd > 0 {
+            if let Some(action) = actions.into_iter().nth((cmd - 1) as usize) {
+                match action {
+                    MenuAction::CreateProfile => create_profile_flow(state),
+                    MenuAction::RescanAll => {
+                        if let Some(ref eng) = *state.engine.borrow() {
+                            eng.rescan_all();
+                        }
+                    }
+                    MenuAction::ToggleBar => {
+                        let next = !state.show_bar.get();
+                        state.show_bar.set(next);
+                        if next {
+                            let snaps = state.shared.snapshots();
+                            update_bar_geometry(state, &snaps);
+                            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                        } else {
+                            ShowWindow(hwnd, SW_HIDE);
+                        }
+                        save_config(state);
+                    }
+                    MenuAction::ToggleTopmost => {
+                        let next = !state.always_on_top.get();
+                        state.always_on_top.set(next);
+                        let z = if next { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                        SetWindowPos(hwnd, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        save_config(state);
+                    }
+                    MenuAction::SetSize(sz) => set_bar_size(state, sz),
+                    MenuAction::Exit => {
+                        DestroyWindow(hwnd);
+                    }
+                    MenuAction::RenameProfile(pid) => rename_profile_flow(state, pid),
+                    MenuAction::ReplaceProfileDirs(pid) => pick_dirs_for_profile(state, pid, true),
+                    MenuAction::AddProfileDirs(pid) => pick_dirs_for_profile(state, pid, false),
+                    MenuAction::RescanProfile(pid) => {
+                        if let Some(ref eng) = *state.engine.borrow() {
+                            eng.rescan_profile(pid);
+                        }
+                    }
+                    MenuAction::DeleteProfile(pid) => {
+                        let mut next = state.profiles.borrow().clone();
+                        next.retain(|p| p.id != pid);
+                        *state.profiles.borrow_mut() = next;
+                        sync_engine_profiles(state);
+                    }
+                    MenuAction::OpenDir(dir) => open_in_explorer(hwnd, &dir),
+                    MenuAction::RemoveProfileDir(pid, dir_idx) => {
+                        let mut next = state.profiles.borrow().clone();
+                        if let Some(p) = next.iter_mut().find(|p| p.id == pid) {
+                            if dir_idx < p.dirs.len() {
+                                p.dirs.remove(dir_idx);
+                            }
+                        }
+                        *state.profiles.borrow_mut() = next;
+                        sync_engine_profiles(state);
+                    }
+                }
             }
-        } else if (IDM_REMOVE_BASE..IDM_REMOVE_BASE + 1000).contains(&cmd) {
-            let idx = (cmd - IDM_REMOVE_BASE) as usize;
-            if idx < dirs.len() {
-                let mut next = dirs;
-                next.remove(idx);
-                apply_directories(state, next);
-            }
-        } else if cmd == IDM_RESCAN {
-            if let Some(ref eng) = *state.engine.borrow() {
-                eng.rescan_all();
-            }
-        } else if cmd == IDM_SIZE_SMALL {
-            set_bar_size(state, BarSize::Small);
-        } else if cmd == IDM_SIZE_MEDIUM {
-            set_bar_size(state, BarSize::Medium);
-        } else if cmd == IDM_SIZE_LARGE {
-            set_bar_size(state, BarSize::Large);
-        } else if cmd == IDM_TOGGLE_BAR {
-            let next = !state.show_bar.get();
-            state.show_bar.set(next);
-            if next {
-                update_bar_geometry(state);
-                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                InvalidateRect(hwnd, std::ptr::null(), 0);
-            } else {
-                ShowWindow(hwnd, SW_HIDE);
-            }
-            save_config(state);
-        } else if cmd == IDM_TOGGLE_TOPMOST {
-            let next = !state.always_on_top.get();
-            state.always_on_top.set(next);
-            let z = if next { HWND_TOPMOST } else { HWND_NOTOPMOST };
-            SetWindowPos(hwnd, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            save_config(state);
-        } else if cmd == IDM_EXIT {
-            DestroyWindow(hwnd);
         }
     }
 }
@@ -1032,13 +1593,19 @@ fn paint_bar(hwnd: HWND, state: &UiState) {
         return;
     }
 
+    let snaps = state.shared.snapshots();
     let m = BarMetrics::for_size(state.bar_size.get(), state.dpi.get());
+    let fl = state.hfont_label.get();
+    let fv = state.hfont_value.get();
+
     let mem_dc = unsafe { CreateCompatibleDC(hdc) };
     let mem_bmp = unsafe { CreateCompatibleBitmap(hdc, w, h) };
     let old_bmp = unsafe { SelectObject(mem_dc, mem_bmp as HGDIOBJ) };
 
     let bg_brush = unsafe { CreateSolidBrush(rgb(24, 24, 28)) };
+    let sep_brush = unsafe { CreateSolidBrush(rgb(48, 48, 56)) };
     let border_pen = unsafe { CreatePen(PS_SOLID as i32, 1, rgb(58, 58, 68)) };
+
     unsafe {
         FillRect(mem_dc, &rc, bg_brush);
         let old_pen = SelectObject(mem_dc, border_pen as HGDIOBJ);
@@ -1046,48 +1613,125 @@ fn paint_bar(hwnd: HWND, state: &UiState) {
         RoundRect(mem_dc, 0, 0, w, h, m.radius, m.radius);
         SelectObject(mem_dc, old_pen);
         SelectObject(mem_dc, old_br);
-    }
-
-    let snap = state.shared.snapshot();
-    let dot_col = if snap.any_error {
-        rgb(248, 113, 113)
-    } else if snap.any_scanning {
-        rgb(96, 165, 250)
-    } else if snap.folder_count > 0 {
-        rgb(52, 211, 153)
-    } else {
-        rgb(156, 163, 175)
-    };
-    let dot_x = m.pad_left;
-    let dot_y = (h - m.dot_size) / 2;
-    let dot_brush = unsafe { CreateSolidBrush(dot_col) };
-    let dot_pen = unsafe { CreatePen(PS_SOLID as i32, 1, dot_col) };
-    unsafe {
-        let old_pen = SelectObject(mem_dc, dot_pen as HGDIOBJ);
-        let old_br = SelectObject(mem_dc, dot_brush as HGDIOBJ);
-        Ellipse(mem_dc, dot_x, dot_y, dot_x + m.dot_size, dot_y + m.dot_size);
-        SelectObject(mem_dc, old_pen);
-        SelectObject(mem_dc, old_br);
-    }
-
-    unsafe {
         SetBkMode(mem_dc, TRANSPARENT as i32);
     }
-    let segments = build_segments(state);
-    let mut cur_x = dot_x + m.dot_gap;
-    let mut sz = SIZE { cx: 0, cy: 0 };
 
-    for (text, font, col) in &segments {
-        let wide: Vec<u16> = text.encode_utf16().collect();
+    if snaps.is_empty() {
+        let dot_brush = unsafe { CreateSolidBrush(rgb(156, 163, 175)) };
+        let dot_pen = unsafe { CreatePen(PS_SOLID as i32, 1, rgb(156, 163, 175)) };
+        let dot_x = m.pad_left;
+        let dot_y = (m.row_height - m.dot_size) / 2;
         unsafe {
-            let old_f = SelectObject(mem_dc, *font as HGDIOBJ);
-            GetTextExtentPoint32W(mem_dc, wide.as_ptr(), wide.len() as i32, &mut sz);
-            let y = (h - sz.cy) / 2;
-            SetTextColor(mem_dc, *col);
-            TextOutW(mem_dc, cur_x, y, wide.as_ptr(), wide.len() as i32);
-            SelectObject(mem_dc, old_f);
+            let op = SelectObject(mem_dc, dot_pen as HGDIOBJ);
+            let ob = SelectObject(mem_dc, dot_brush as HGDIOBJ);
+            Ellipse(mem_dc, dot_x, dot_y, dot_x + m.dot_size, dot_y + m.dot_size);
+            SelectObject(mem_dc, op);
+            SelectObject(mem_dc, ob);
+            DeleteObject(dot_brush as HGDIOBJ);
+            DeleteObject(dot_pen as HGDIOBJ);
         }
-        cur_x += sz.cx;
+
+        let wide: Vec<u16> = "ПКМ → Создать профиль...".encode_utf16().collect();
+        let mut sz = SIZE { cx: 0, cy: 0 };
+        unsafe {
+            let of = SelectObject(mem_dc, fl as HGDIOBJ);
+            GetTextExtentPoint32W(mem_dc, wide.as_ptr(), wide.len() as i32, &mut sz);
+            SetTextColor(mem_dc, rgb(229, 231, 235));
+            TextOutW(
+                mem_dc,
+                dot_x + m.dot_gap,
+                (m.row_height - sz.cy) / 2,
+                wide.as_ptr(),
+                wide.len() as i32,
+            );
+            SelectObject(mem_dc, of);
+        }
+    } else {
+        let max_name_w: i32 = snaps
+            .iter()
+            .map(|s| measure_text_width(mem_dc, fv, &s.name))
+            .max()
+            .unwrap_or(0);
+        let name_x = m.pad_left + m.dot_gap;
+        let stats_x = name_x + max_name_w + m.name_gap;
+
+        for (idx, s) in snaps.iter().enumerate() {
+            let row_top = (idx as i32) * m.row_height;
+
+            if idx > 0 {
+                let sep_rc = RECT {
+                    left: m.pad_left,
+                    top: row_top,
+                    right: w - m.pad_right,
+                    bottom: row_top + 1,
+                };
+                unsafe {
+                    FillRect(mem_dc, &sep_rc, sep_brush);
+                }
+            }
+
+            let dot_col = if s.any_error {
+                rgb(248, 113, 113)
+            } else if s.any_scanning {
+                rgb(96, 165, 250)
+            } else if s.folder_count > 0 {
+                rgb(52, 211, 153)
+            } else {
+                rgb(156, 163, 175)
+            };
+            let dot_x = m.pad_left;
+            let dot_y = row_top + (m.row_height - m.dot_size) / 2;
+            let dot_brush = unsafe { CreateSolidBrush(dot_col) };
+            let dot_pen = unsafe { CreatePen(PS_SOLID as i32, 1, dot_col) };
+            unsafe {
+                let op = SelectObject(mem_dc, dot_pen as HGDIOBJ);
+                let ob = SelectObject(mem_dc, dot_brush as HGDIOBJ);
+                Ellipse(mem_dc, dot_x, dot_y, dot_x + m.dot_size, dot_y + m.dot_size);
+                SelectObject(mem_dc, op);
+                SelectObject(mem_dc, ob);
+                DeleteObject(dot_brush as HGDIOBJ);
+                DeleteObject(dot_pen as HGDIOBJ);
+            }
+
+            // Название профиля
+            let name_wide: Vec<u16> = s.name.encode_utf16().collect();
+            let mut n_sz = SIZE { cx: 0, cy: 0 };
+            unsafe {
+                let of = SelectObject(mem_dc, fv as HGDIOBJ);
+                GetTextExtentPoint32W(mem_dc, name_wide.as_ptr(), name_wide.len() as i32, &mut n_sz);
+                SetTextColor(mem_dc, rgb(228, 228, 231));
+                TextOutW(
+                    mem_dc,
+                    name_x,
+                    row_top + (m.row_height - n_sz.cy) / 2,
+                    name_wide.as_ptr(),
+                    name_wide.len() as i32,
+                );
+                SelectObject(mem_dc, of);
+            }
+
+            // Войсов: X | SMS: Y
+            let segs = row_right_segments(s, fl, fv);
+            let mut cur_x = stats_x;
+            let mut sz = SIZE { cx: 0, cy: 0 };
+            for (text, font, col) in &segs {
+                let wide: Vec<u16> = text.encode_utf16().collect();
+                unsafe {
+                    let old_f = SelectObject(mem_dc, *font as HGDIOBJ);
+                    GetTextExtentPoint32W(mem_dc, wide.as_ptr(), wide.len() as i32, &mut sz);
+                    SetTextColor(mem_dc, *col);
+                    TextOutW(
+                        mem_dc,
+                        cur_x,
+                        row_top + (m.row_height - sz.cy) / 2,
+                        wide.as_ptr(),
+                        wide.len() as i32,
+                    );
+                    SelectObject(mem_dc, old_f);
+                }
+                cur_x += sz.cx;
+            }
+        }
     }
 
     unsafe {
@@ -1096,9 +1740,8 @@ fn paint_bar(hwnd: HWND, state: &UiState) {
         DeleteObject(mem_bmp as HGDIOBJ);
         DeleteDC(mem_dc);
         DeleteObject(bg_brush as HGDIOBJ);
+        DeleteObject(sep_brush as HGDIOBJ);
         DeleteObject(border_pen as HGDIOBJ);
-        DeleteObject(dot_brush as HGDIOBJ);
-        DeleteObject(dot_pen as HGDIOBJ);
         EndPaint(hwnd, &ps);
     }
 }
@@ -1114,7 +1757,8 @@ unsafe extern "system" fn wnd_proc(
     };
 
     if state.wm_taskbar_created != 0 && msg == state.wm_taskbar_created {
-        sync_tray_icon(&state, true);
+        let snaps = state.shared.snapshots();
+        sync_tray_icon(&state, true, &snaps);
         return 0;
     }
 
@@ -1126,16 +1770,19 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_NCHITTEST => HTCAPTION as LRESULT,
         WM_RBUTTONUP | WM_NCRBUTTONUP => {
-            show_context_menu(&state);
+            let row = row_at_cursor(&state);
+            show_context_menu(&state, row);
             0
         }
         WM_LBUTTONDBLCLK | WM_NCLBUTTONDBLCLK => {
-            let mode = if state.dirs.borrow().is_empty() {
-                PickerMode::Replace
+            if let Some(row) = row_at_cursor(&state) {
+                let pid = state.profiles.borrow().get(row).map(|p| p.id);
+                if let Some(id) = pid {
+                    pick_dirs_for_profile(&state, id, false);
+                }
             } else {
-                PickerMode::Add
-            };
-            open_folder_picker(&state, mode);
+                create_profile_flow(&state);
+            }
             0
         }
         WM_EXITSIZEMOVE => {
@@ -1155,15 +1802,16 @@ unsafe extern "system" fn wnd_proc(
             let new_dpi = (wparam & 0xFFFF) as u32;
             if new_dpi > 0 && new_dpi != state.dpi.get() {
                 replace_fonts(&state, new_dpi);
-                update_bar_geometry(&state);
+                let snaps = state.shared.snapshots();
+                update_bar_geometry(&state, &snaps);
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0
         }
         WM_APP_TRAY => {
             match lparam as u32 {
-                WM_RBUTTONUP => show_context_menu(&state),
-                WM_LBUTTONDBLCLK => open_folder_picker(&state, PickerMode::Replace),
+                WM_RBUTTONUP => show_context_menu(&state, None),
+                WM_LBUTTONDBLCLK => create_profile_flow(&state),
                 _ => {}
             }
             0
@@ -1197,16 +1845,41 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_APP_FOLDERS_PICKED => {
-            if let Some((mode, picked)) = state.picked_slot.lock().unwrap().take() {
-                let next_dirs = match mode {
-                    PickerMode::Replace => picked,
-                    PickerMode::Add => {
-                        let mut combined = state.dirs.borrow().clone();
-                        combined.extend(picked);
-                        combined
+            if let Some((target, picked)) = state.picked_slot.lock().unwrap().take() {
+                match target {
+                    PickerTarget::CreateProfile(name) => {
+                        let id = state.next_profile_id.get();
+                        state.next_profile_id.set(id + 1);
+                        state.profiles.borrow_mut().push(ProfileData {
+                            id,
+                            name,
+                            dirs: picked,
+                        });
+                        sync_engine_profiles(&state);
                     }
-                };
-                apply_directories(&state, next_dirs);
+                    PickerTarget::ReplaceProfileDirs(pid) => {
+                        if let Some(p) = state
+                            .profiles
+                            .borrow_mut()
+                            .iter_mut()
+                            .find(|p| p.id == pid)
+                        {
+                            p.dirs = picked;
+                        }
+                        sync_engine_profiles(&state);
+                    }
+                    PickerTarget::AddProfileDirs(pid) => {
+                        if let Some(p) = state
+                            .profiles
+                            .borrow_mut()
+                            .iter_mut()
+                            .find(|p| p.id == pid)
+                        {
+                            p.dirs.extend(picked);
+                        }
+                        sync_engine_profiles(&state);
+                    }
+                }
             }
             0
         }
@@ -1263,8 +1936,15 @@ fn main() {
         .filter(|p| scanner::normalize_paths(p).is_some())
         .collect();
     if !cli_dirs.is_empty() {
-        cfg.dirs = deduplicate_folders(cli_dirs);
+        let id = cfg.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        cfg.profiles = vec![ProfileData {
+            id,
+            name: "Профиль 1".to_string(),
+            dirs: deduplicate_folders(cli_dirs),
+        }];
     }
+
+    let next_id = cfg.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
 
     let hinstance: HINSTANCE = unsafe { GetModuleHandleW(std::ptr::null()) };
     let class_name = to_wide("AudioTrayCounterBarClass");
@@ -1299,7 +1979,8 @@ fn main() {
         hwnd: Cell::new(std::ptr::null_mut()),
         shared: Arc::clone(&shared),
         engine: RefCell::new(None),
-        dirs: RefCell::new(cfg.dirs.clone()),
+        profiles: RefCell::new(cfg.profiles.clone()),
+        next_profile_id: Cell::new(next_id),
         picked_slot: Arc::new(Mutex::new(None)),
         picking_active: Arc::new(AtomicBool::new(false)),
         show_bar: Cell::new(cfg.show_bar),
@@ -1333,7 +2014,7 @@ fn main() {
             WS_POPUP,
             0,
             0,
-            220,
+            240,
             30,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -1362,8 +2043,20 @@ fn main() {
         );
     }
 
-    let segments = build_segments(&state);
-    let (w, h) = measure_bar_size(&state, &segments);
+    let initial_inputs: Vec<ProfileInput> = cfg
+        .profiles
+        .iter()
+        .map(|p| ProfileInput {
+            id: p.id,
+            name: p.name.clone(),
+            dirs: p.dirs.clone(),
+        })
+        .collect();
+    let initial_empty = cfg.profiles.is_empty();
+    *state.engine.borrow_mut() = Some(WatcherEngine::new(Arc::clone(&shared), initial_inputs));
+
+    let snaps = shared.snapshots();
+    let (w, h, _) = measure_window_layout(&state, &snaps);
     let (init_x, init_y) = if let Some((sx, sy)) = saved_pos {
         (sx, sy)
     } else {
@@ -1397,12 +2090,10 @@ fn main() {
         }
     }
 
-    sync_tray_icon(&state, true);
-    let initial_empty = cfg.dirs.is_empty();
-    *state.engine.borrow_mut() = Some(WatcherEngine::new(Arc::clone(&shared), cfg.dirs));
+    sync_tray_icon(&state, true, &snaps);
 
     if initial_empty {
-        open_folder_picker(&state, PickerMode::Replace);
+        create_profile_flow(&state);
     }
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };

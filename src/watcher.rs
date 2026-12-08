@@ -30,6 +30,13 @@ use crate::scanner::{
     FileKind,
 };
 
+#[derive(Clone)]
+pub struct ProfileInput {
+    pub id: u64,
+    pub name: String,
+    pub dirs: Vec<PathBuf>,
+}
+
 pub struct FolderStatus {
     pub pcm: AtomicU64,
     pub wav: AtomicU64,
@@ -52,19 +59,26 @@ impl FolderStatus {
     }
 }
 
-pub struct TotalsSnapshot {
+struct ProfileStatus {
+    id: u64,
+    name: RwLock<String>,
+    folders: RwLock<Vec<Arc<FolderStatus>>>,
+}
+
+pub struct ProfileSnapshot {
+    pub id: u64,
+    pub name: String,
     pub voices_total: u64,
     pub sms_total: u64,
     pub folder_count: usize,
     pub any_scanning: bool,
     pub any_error: bool,
     pub all_error: bool,
-    pub error_count: usize,
     pub last_error_code: u32,
 }
 
 pub struct SharedState {
-    folders: RwLock<Vec<Arc<FolderStatus>>>,
+    profiles: RwLock<Vec<Arc<ProfileStatus>>>,
     ui_notify_pending: AtomicBool,
     hwnd_raw: AtomicUsize,
     wm_update: u32,
@@ -73,7 +87,7 @@ pub struct SharedState {
 impl SharedState {
     pub fn new(wm_update: u32) -> Self {
         Self {
-            folders: RwLock::new(Vec::new()),
+            profiles: RwLock::new(Vec::new()),
             ui_notify_pending: AtomicBool::new(false),
             hwnd_raw: AtomicUsize::new(0),
             wm_update,
@@ -101,44 +115,46 @@ impl SharedState {
         }
     }
 
-    fn set_folders(&self, list: Vec<Arc<FolderStatus>>) {
-        *self.folders.write().unwrap() = list;
-    }
+    pub fn snapshots(&self) -> Vec<ProfileSnapshot> {
+        let guard = self.profiles.read().unwrap();
+        let mut out = Vec::with_capacity(guard.len());
+        for p in guard.iter() {
+            let folders = p.folders.read().unwrap();
+            let folder_count = folders.len();
+            let mut voices_total = 0u64;
+            let mut sms_total = 0u64;
+            let mut any_scanning = false;
+            let mut error_count = 0usize;
+            let mut last_error_code = 0u32;
 
-    pub fn snapshot(&self) -> TotalsSnapshot {
-        let guard = self.folders.read().unwrap();
-        let folder_count = guard.len();
-        let mut voices_total = 0u64;
-        let mut sms_total = 0u64;
-        let mut any_scanning = false;
-        let mut error_count = 0usize;
-        let mut last_error_code = 0u32;
-
-        for f in guard.iter() {
-            voices_total += f.pcm.load(Ordering::Acquire) + f.wav.load(Ordering::Acquire);
-            sms_total += f.txt.load(Ordering::Acquire);
-            if f.scanning.load(Ordering::Acquire) {
-                any_scanning = true;
-            }
-            if f.error.load(Ordering::Acquire) {
-                error_count += 1;
-                let code = f.last_err.load(Ordering::Acquire);
-                if last_error_code == 0 && code != 0 {
-                    last_error_code = code;
+            for f in folders.iter() {
+                voices_total += f.pcm.load(Ordering::Acquire) + f.wav.load(Ordering::Acquire);
+                sms_total += f.txt.load(Ordering::Acquire);
+                if f.scanning.load(Ordering::Acquire) {
+                    any_scanning = true;
+                }
+                if f.error.load(Ordering::Acquire) {
+                    error_count += 1;
+                    let code = f.last_err.load(Ordering::Acquire);
+                    if last_error_code == 0 && code != 0 {
+                        last_error_code = code;
+                    }
                 }
             }
-        }
 
-        TotalsSnapshot {
-            voices_total,
-            sms_total,
-            folder_count,
-            any_scanning,
-            any_error: error_count > 0,
-            all_error: folder_count > 0 && error_count == folder_count,
-            error_count,
-            last_error_code,
+            out.push(ProfileSnapshot {
+                id: p.id,
+                name: p.name.read().unwrap().clone(),
+                voices_total,
+                sms_total,
+                folder_count,
+                any_scanning,
+                any_error: error_count > 0,
+                all_error: folder_count > 0 && error_count == folder_count,
+                last_error_code,
+            });
         }
+        out
     }
 }
 
@@ -183,6 +199,7 @@ pub fn deduplicate_folders(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 struct FolderWorker {
+    profile_id: u64,
     key: PathBuf,
     status: Arc<FolderStatus>,
     wake_event: usize,
@@ -193,6 +210,7 @@ struct FolderWorker {
 
 impl FolderWorker {
     fn spawn(
+        profile_id: u64,
         display_path: PathBuf,
         key: PathBuf,
         shared: Arc<SharedState>,
@@ -226,6 +244,7 @@ impl FolderWorker {
             .expect("failed to spawn folder watcher thread");
 
         Self {
+            profile_id,
             key,
             status,
             wake_event: wake_usize,
@@ -258,7 +277,7 @@ pub struct WatcherEngine {
 }
 
 impl WatcherEngine {
-    pub fn new(shared: Arc<SharedState>, initial_dirs: Vec<PathBuf>) -> Self {
+    pub fn new(shared: Arc<SharedState>, initial_profiles: Vec<ProfileInput>) -> Self {
         let num_threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(2, 12))
             .unwrap_or(4);
@@ -274,23 +293,36 @@ impl WatcherEngine {
             pool,
             workers: Vec::new(),
         };
-        engine.set_directories(initial_dirs);
+        engine.apply_profiles(initial_profiles);
         engine
     }
 
-    pub fn set_directories(&mut self, dirs: Vec<PathBuf>) -> Vec<PathBuf> {
-        let deduped = deduplicate_folders(dirs);
-        let target_keys: Vec<(PathBuf, PathBuf)> = deduped
-            .iter()
-            .map(|d| (canonical_key(d), d.clone()))
-            .collect();
+    pub fn apply_profiles(&mut self, inputs: Vec<ProfileInput>) -> Vec<Vec<PathBuf>> {
+        let mut deduped_per_profile = Vec::with_capacity(inputs.len());
+        let mut target_pairs: Vec<(u64, PathBuf, PathBuf)> = Vec::new();
 
-        self.workers
-            .retain(|w| target_keys.iter().any(|(k, _)| k == &w.key));
+        for p in &inputs {
+            let deduped = deduplicate_folders(p.dirs.clone());
+            for d in &deduped {
+                target_pairs.push((p.id, canonical_key(d), d.clone()));
+            }
+            deduped_per_profile.push(deduped);
+        }
 
-        for (key, display) in target_keys {
-            if !self.workers.iter().any(|w| w.key == key) {
+        self.workers.retain(|w| {
+            target_pairs
+                .iter()
+                .any(|(pid, k, _)| *pid == w.profile_id && k == &w.key)
+        });
+
+        for (pid, key, display) in target_pairs {
+            if !self
+                .workers
+                .iter()
+                .any(|w| w.profile_id == pid && w.key == key)
+            {
                 let worker = FolderWorker::spawn(
+                    pid,
                     display,
                     key,
                     Arc::clone(&self.shared),
@@ -300,11 +332,43 @@ impl WatcherEngine {
             }
         }
 
-        let statuses: Vec<Arc<FolderStatus>> =
-            self.workers.iter().map(|w| Arc::clone(&w.status)).collect();
-        self.shared.set_folders(statuses);
+        let mut profile_entries = Vec::with_capacity(inputs.len());
+        for p in &inputs {
+            let folders: Vec<Arc<FolderStatus>> = self
+                .workers
+                .iter()
+                .filter(|w| w.profile_id == p.id)
+                .map(|w| Arc::clone(&w.status))
+                .collect();
+            profile_entries.push(Arc::new(ProfileStatus {
+                id: p.id,
+                name: RwLock::new(p.name.clone()),
+                folders: RwLock::new(folders),
+            }));
+        }
+
+        *self.shared.profiles.write().unwrap() = profile_entries;
         self.shared.notify_ui();
-        deduped
+        deduped_per_profile
+    }
+
+    pub fn rename_profile(&self, id: u64, new_name: &str) {
+        let guard = self.shared.profiles.read().unwrap();
+        if let Some(p) = guard.iter().find(|p| p.id == id) {
+            *p.name.write().unwrap() = new_name.to_string();
+        }
+        self.shared.notify_ui();
+    }
+
+    pub fn rescan_profile(&self, id: u64) {
+        for w in &self.workers {
+            if w.profile_id == id {
+                w.force_rescan.store(true, Ordering::Release);
+                unsafe {
+                    SetEvent(w.wake_event as HANDLE);
+                }
+            }
+        }
     }
 
     pub fn rescan_all(&self) {
@@ -341,7 +405,6 @@ unsafe fn issue_watch(
         if ok != 0 || GetLastError() == ERROR_IO_PENDING {
             return true;
         }
-        // Любая ошибка ReadDirectoryChangesExW (частый случай на SMB/NAS) -> пробуем ReadDirectoryChangesW
         *use_ex = false;
         ResetEvent((*overlapped).hEvent);
     }
@@ -565,7 +628,6 @@ fn read_u16_slice<'a>(ptr: *const u16, count: usize, scratch: &'a mut Vec<u16>) 
     }
 }
 
-/// Фоллбэк для сетевых дисков/NAS, где ReadDirectoryChangesW не поддерживается сервером.
 fn run_polling_loop(
     scan_root_wide: &[u16],
     status: &Arc<FolderStatus>,
@@ -583,7 +645,9 @@ fn run_polling_loop(
         }
         if !can_access_dir(scan_root_wide) {
             status.error.store(true, Ordering::Release);
-            status.last_err.store(unsafe { GetLastError() }, Ordering::Release);
+            status
+                .last_err
+                .store(unsafe { GetLastError() }, Ordering::Release);
             status.scanning.store(false, Ordering::Release);
             shared.notify_ui();
             break;
@@ -636,7 +700,6 @@ fn folder_watcher_thread(
     let completed_scan: Arc<Mutex<Option<(u64, u64, u64, u64)>>> = Arc::new(Mutex::new(None));
     let mut current_scan_id: u64 = 0;
     let mut scan_cancel = Arc::new(AtomicBool::new(false));
-    // 32 КБ безопасно для SMB и быстро для локальных дисков
     let mut buf: Vec<u64> = vec![0u64; 32768 / 8];
     let wake_usize = wake_event as usize;
 
@@ -890,7 +953,6 @@ fn folder_watcher_thread(
 
                 if ok == 0 {
                     let err = unsafe { GetLastError() };
-                    // Если SMB сервер асинхронно отверг ReadDirectoryChangesExW — пробуем ReadDirectoryChangesW
                     if !received_any_notify && use_ex {
                         use_ex = false;
                         let rearmed = unsafe {
